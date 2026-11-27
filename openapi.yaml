@@ -1,0 +1,1779 @@
+openapi: 3.1.0
+info:
+  title: mon-ngepet web API
+  version: 1.0.0-draft
+  description: |
+    Monitoring and control API for the SMC alert bots (bot-v3 frozen, bot-v4 live).
+
+    Source of truth: `docs/specs/2026-11-27-web-dashboard-design.md` (trading-analysis repo).
+    This file is the contract between the Go BE and the SvelteKit FE. Once reviewed it is tagged
+    `contract-v1`; any later change is a new tag and the FE regenerates its types from it.
+
+    Conventions
+    - All paths live under `/api/v1`. JSON unless stated. Cookie session `sid`.
+    - Every timestamp leaves the API as ISO-8601 UTC. The UI renders WIB (Asia/Jakarta, UTC+7).
+    - Dates (`from`, `to`, calendar days, period keys) are **WIB calendar days** `YYYY-MM-DD`,
+      attributed by the signal's `created_at` in WIB. `to` is inclusive.
+    - Weeks are ISO weeks starting Monday 00:00 WIB.
+    - Every signal read is scoped to exactly one `source`. Performance reads also require `mode`.
+      Nothing is ever summed across sources, modes, or issued + shadow rows.
+    - Mutating requests must send `Origin` equal to `WEB_PUBLIC_URL`, otherwise 403 `bad_origin`.
+    - Role limits: `viewer` < `operator` < `owner`. Each operation states its minimum role in
+      `x-min-role`. Insufficient role → 403 `forbidden`.
+    - Errors always use the `Error` envelope. Messages produced by the bot (command results) are
+      Indonesian and are shown verbatim; everything else is English.
+servers:
+  - url: /api/v1
+security:
+  - cookieAuth: []
+
+tags:
+  - name: auth
+  - name: status
+  - name: signals
+  - name: performance
+  - name: configs
+  - name: commands
+  - name: market
+  - name: team
+
+paths:
+  # ------------------------------------------------------------------ auth
+  /auth/telegram:
+    post:
+      tags: [auth]
+      operationId: loginTelegram
+      summary: Log in with Telegram Login Widget data
+      description: |
+        Verifies the widget hash (HMAC-SHA256, key = SHA256(bot token), over the sorted
+        `key=value\n` data-check-string), rejects `auth_date` older than 24 h, and requires an
+        active row in `web.users`. Sets the `sid` cookie (`HttpOnly; Secure; SameSite=Lax; Path=/`,
+        7 days). Rate limited to 10 requests/min per IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TelegramAuthData' }
+            example:
+              id: 123456789
+              first_name: Ana
+              username: ana_trader
+              auth_date: 1795740000
+              hash: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+      responses:
+        '200':
+          description: Logged in
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+              description: '`sid=<token>; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '401':
+          description: '`invalid_login` (bad hash) or `login_expired` (auth_date > 24 h)'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '403':
+          description: '`not_allowed`: no active user row. Written to the audit log as `login_denied`.'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Revoke the current session
+      x-min-role: viewer
+      responses:
+        '204': { description: 'Logged out, cookie cleared' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      summary: Current user
+      x-min-role: viewer
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+              example: { telegram_id: 123456789, display_name: Ana, username: ana_trader, role: operator }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  # ---------------------------------------------------------------- status
+  /status:
+    get:
+      tags: [status]
+      operationId: getStatus
+      summary: Live board status (bot v4 heartbeat + desired settings, bot v3 last signals)
+      description: |
+        The heartbeat payload is the bot's own JSON minus `editable` and `locked`
+        (those come from `GET /configs/v4/editable`). `stale` is true when
+        `server_time − heartbeat.at > 180 s`. `settings` is the desired state from
+        `bot_settings`; the heartbeat is the running state. The UI flags a mismatch that lasts
+        longer than one tick (compare against `settings.updated_at`).
+      x-min-role: viewer
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Status' }
+              example:
+                server_time: '2026-11-27T07:15:30Z'
+                v4:
+                  heartbeat:
+                    at: '2026-11-27T07:15:03Z'
+                    started_at: '2026-11-26T22:00:11Z'
+                    age_s: 27
+                    stale: false
+                    payload:
+                      feed: { active: primary, provider: biquote, switched_at: null }
+                      paused: false
+                      forward_mode: moderate
+                      modes:
+                        safe: { config_id: 31, draining: [], live: 0, paused: false }
+                        moderate: { config_id: 32, draining: [28], live: 1, paused: false }
+                        aggressive: { config_id: 33, draining: [], live: 2, paused: false }
+                      last_error: null
+                  settings:
+                    paused: false
+                    forward_mode: moderate
+                    updated_at: '2026-11-25T03:00:00Z'
+                    updated_by: 'web:123456789'
+                v3:
+                  last_signal_at:
+                    safe: '2026-11-26T09:12:00Z'
+                    moderate: '2026-11-27T02:40:00Z'
+                    aggressive: null
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  # --------------------------------------------------------------- signals
+  /signals:
+    get:
+      tags: [signals]
+      operationId: listSignals
+      summary: Filtered signal history (cursor-paginated, newest first)
+      description: |
+        Ordered by `created_at desc, id desc`. `shadow` defaults to `false` (issued rows only);
+        `shadow=true` returns shadow rows only. The live board uses `status=open`.
+        The chart uses `from`/`to` for the visible range with a larger `limit`.
+      x-min-role: viewer
+      parameters:
+        - $ref: '#/components/parameters/Source'
+        - $ref: '#/components/parameters/ModeOptional'
+        - $ref: '#/components/parameters/ConfigId'
+        - $ref: '#/components/parameters/Engine'
+        - $ref: '#/components/parameters/Shadow'
+        - $ref: '#/components/parameters/SignalStatusFilter'
+        - $ref: '#/components/parameters/OutcomeFilter'
+        - $ref: '#/components/parameters/DirectionFilter'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/Cursor'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignalPage' }
+              example:
+                items:
+                  - id: 1042
+                    created_at: '2026-11-27T02:40:00Z'
+                    source: bot-v4
+                    mode: moderate
+                    config_id: 32
+                    engine: smc
+                    shadow: false
+                    direction: short
+                    timeframe: M15
+                    entry: 4096.0
+                    sl: 4101.0
+                    tp1: 4091.0
+                    tp2: 4086.0
+                    tp3: 4081.0
+                    tp4: 4076.0
+                    status: triggered
+                    outcome: null
+                    triggered_at: '2026-11-27T02:52:00Z'
+                    closed_at: null
+                    exit_price: null
+                    r_net: null
+                    r_net_v3: null
+                    pnl_pips: null
+                    tp_hits: [{ k: 1, at: '2026-11-27T03:10:00Z' }]
+                    shadow_reason: null
+                    notes: null
+                next_cursor: eyJjIjoiMjAyNi0xMS0yN1QwMjo0MDowMFoiLCJpIjoxMDQyfQ
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /signals/{id}:
+    get:
+      tags: [signals]
+      operationId: getSignal
+      summary: Signal detail
+      x-min-role: viewer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignalDetail' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404':
+          description: '`not_found`: no such id, or its source is not bot-v3/bot-v4'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  /signals.csv:
+    get:
+      tags: [signals]
+      operationId: exportSignalsCsv
+      summary: Export the filtered signal list as CSV
+      description: |
+        Same filters as `GET /signals` (no cursor/limit). Streamed, at most 10 000 rows; beyond
+        that 400 `too_many_rows` ("narrow the filter"). Writes an `export` audit row with the
+        filters. Columns: id, created_at (WIB, `YYYY-MM-DD HH:mm:ss`), source, mode, config_id,
+        engine, shadow, direction, timeframe, entry, sl, tp1, tp2, tp3, tp4, status, outcome,
+        triggered_at, closed_at, exit_price, r_net, r_net_v3, pnl_pips, mfe_pips, mae_pips,
+        shadow_reason, notes.
+      x-min-role: viewer
+      parameters:
+        - $ref: '#/components/parameters/Source'
+        - $ref: '#/components/parameters/ModeOptional'
+        - $ref: '#/components/parameters/ConfigId'
+        - $ref: '#/components/parameters/Engine'
+        - $ref: '#/components/parameters/Shadow'
+        - $ref: '#/components/parameters/SignalStatusFilter'
+        - $ref: '#/components/parameters/OutcomeFilter'
+        - $ref: '#/components/parameters/DirectionFilter'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+      responses:
+        '200':
+          description: CSV stream
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              description: '`attachment; filename="signals-bot-v4-20261127.csv"`'
+          content:
+            text/csv:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  # ----------------------------------------------------------- performance
+  /performance/summary:
+    get:
+      tags: [performance]
+      operationId: getPerformanceSummary
+      summary: Daily / weekly / per-config summary for one source × mode
+      description: |
+        `group_by=day|week` rows are newest first; `group_by=config` rows are ordered by
+        `config_id desc`. `totals` covers the whole scope (one source × one mode), never more.
+      x-min-role: viewer
+      parameters:
+        - $ref: '#/components/parameters/Source'
+        - $ref: '#/components/parameters/Mode'
+        - $ref: '#/components/parameters/ConfigId'
+        - $ref: '#/components/parameters/Engine'
+        - $ref: '#/components/parameters/Shadow'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: group_by
+          in: query
+          schema: { type: string, enum: [day, week, config], default: day }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PerformanceSummary' }
+              example:
+                scope: { source: bot-v4, mode: moderate, config_id: null, engine: null, shadow: false, from: null, to: null }
+                min_sample: 10
+                group_by: day
+                rows:
+                  - key: '2026-11-27'
+                    start: '2026-11-27'
+                    config_id: null
+                    metrics:
+                      n: 3
+                      filled: 2
+                      open: 1
+                      resolved: 2
+                      closed: 2
+                      wins: 1
+                      losses: 1
+                      flat: 0
+                      win_rate: 0.5
+                      total_r: 0.62
+                      expectancy_r: 0.31
+                      total_r_v3rule: 0.4
+                      pips: 21.0
+                      avg_mfe_pips: 48.5
+                      avg_mae_pips: 22.0
+                      low_sample: true
+                      outcomes: { tp1: 1, loss: 1, manual_closed: 0 }
+                totals:
+                  n: 41
+                  filled: 30
+                  open: 1
+                  resolved: 40
+                  closed: 28
+                  wins: 15
+                  losses: 12
+                  flat: 1
+                  win_rate: 0.536
+                  total_r: 4.87
+                  expectancy_r: 0.122
+                  total_r_v3rule: 3.9
+                  pips: 310.5
+                  avg_mfe_pips: 51.2
+                  avg_mae_pips: 24.8
+                  low_sample: false
+                  outcomes: { tp1: 7, tp2: 5, tp3: 1, tp4: 1, loss: 12, force_closed: 2, missed_tp1: 4, expired: 6, unresolved: 0, invalidated: 2, manual_closed: 1 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /performance/equity:
+    get:
+      tags: [performance]
+      operationId: getPerformanceEquity
+      summary: Equity curve and drawdown in R for one source × mode
+      description: |
+        One point per resolved row with non-null `r_net`, ordered by
+        `coalesce(closed_at, created_at)`. `drawdown = running max(cum_r) − cum_r` (≥ 0).
+        `markers` lists every config of the mode with an `activated_at` (the UI clips to range).
+      x-min-role: viewer
+      parameters:
+        - $ref: '#/components/parameters/Source'
+        - $ref: '#/components/parameters/Mode'
+        - $ref: '#/components/parameters/ConfigId'
+        - $ref: '#/components/parameters/Engine'
+        - $ref: '#/components/parameters/Shadow'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Equity' }
+              example:
+                scope: { source: bot-v4, mode: moderate, config_id: null, engine: null, shadow: false, from: null, to: null }
+                min_sample: 10
+                points:
+                  - { t: '2026-11-21T04:10:00Z', signal_id: 980, r: 1.21, cum_r: 1.21, drawdown: 0 }
+                  - { t: '2026-11-21T09:45:00Z', signal_id: 984, r: -1.09, cum_r: 0.12, drawdown: 1.09 }
+                summary: { n: 2, total_r: 0.12, max_drawdown: 1.09, longest_losing_streak: 1, low_sample: true }
+                markers:
+                  - { config_id: 28, activated_at: '2026-11-20T00:00:00Z' }
+                  - { config_id: 32, activated_at: '2026-11-25T03:00:00Z' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /performance/breakdown:
+    get:
+      tags: [performance]
+      operationId: getPerformanceBreakdown
+      summary: R and win rate by one or two dimensions (heatmap)
+      description: |
+        Dimension keys (all strings):
+        - `hour`: `"0"`…`"23"` (WIB hour of `created_at`)
+        - `weekday`: `mon` `tue` `wed` `thu` `fri` `sat` `sun` (WIB)
+        - `session`: `asia` (05:00–13:59 WIB), `london` (14:00–18:59), `new_york` (19:00–04:59)
+        - `direction`: `long`, `short`
+        - `engine` (v4 only): `smc`, `structure`, `fib`
+        - `zone_kind` (v4 only): `confluence.items[0].kinds` joined with `+`, e.g. `FVG+OB`
+        Fixed domains (`hour`, `weekday`, `session`, `direction`) always return every key, with
+        `n = 0` where empty, in natural order. `engine` and `zone_kind` return only keys present.
+        A v4-only dim on `source=bot-v3` → 400 `v4_only`. `dim2` must differ from `dim`.
+      x-min-role: viewer
+      parameters:
+        - $ref: '#/components/parameters/Source'
+        - $ref: '#/components/parameters/Mode'
+        - $ref: '#/components/parameters/ConfigId'
+        - $ref: '#/components/parameters/Engine'
+        - $ref: '#/components/parameters/Shadow'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: dim
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/BreakdownDim' }
+        - name: dim2
+          in: query
+          schema: { $ref: '#/components/schemas/BreakdownDim' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Breakdown' }
+              example:
+                scope: { source: bot-v4, mode: moderate, config_id: null, engine: null, shadow: false, from: null, to: null }
+                min_sample: 10
+                dim: session
+                dim2: null
+                cells:
+                  - { key: asia, key2: null, n: 6, wins: 2, losses: 3, win_rate: 0.4, total_r: -1.2, expectancy_r: -0.2, low_sample: true }
+                  - { key: london, key2: null, n: 14, wins: 7, losses: 5, win_rate: 0.583, total_r: 3.1, expectancy_r: 0.221, low_sample: false }
+                  - { key: new_york, key2: null, n: 21, wins: 6, losses: 4, win_rate: 0.6, total_r: 2.97, expectancy_r: 0.141, low_sample: false }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /performance/calendar:
+    get:
+      tags: [performance]
+      operationId: getPerformanceCalendar
+      summary: Per-day results for one month (WIB days)
+      description: Only days with at least one signal are returned.
+      x-min-role: viewer
+      parameters:
+        - $ref: '#/components/parameters/Source'
+        - $ref: '#/components/parameters/Mode'
+        - $ref: '#/components/parameters/ConfigId'
+        - $ref: '#/components/parameters/Engine'
+        - $ref: '#/components/parameters/Shadow'
+        - name: month
+          in: query
+          required: true
+          schema: { type: string, pattern: '^\d{4}-(0[1-9]|1[0-2])$', example: '2026-11' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Calendar' }
+              example:
+                scope: { source: bot-v4, mode: moderate, config_id: null, engine: null, shadow: false, from: null, to: null }
+                min_sample: 10
+                month: '2026-11'
+                days:
+                  - { date: '2026-11-21', n: 4, wins: 2, losses: 1, total_r: 1.12, low_sample: true }
+                  - { date: '2026-11-24', n: 2, wins: 0, losses: 2, total_r: -2.18, low_sample: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  # --------------------------------------------------------------- configs
+  /configs:
+    get:
+      tags: [configs]
+      operationId: listConfigs
+      summary: Configs per mode (active, proposed, history) with diff and performance line
+      description: |
+        v4: at most one `proposed` row per mode (a new proposal auto-rejects the previous one).
+        The UI uses `proposed[0]` to warn before proposing. v3 is read-only.
+      x-min-role: viewer
+      parameters:
+        - name: version
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/ConfigVersion' }
+        - $ref: '#/components/parameters/ModeOptional'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConfigList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /configs/v4/editable:
+    get:
+      tags: [configs]
+      operationId: getV4Editable
+      summary: Editable-key descriptor published by bot v4 in its heartbeat
+      x-min-role: viewer
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EditableDescriptor' }
+              example:
+                heartbeat_at: '2026-11-27T07:15:03Z'
+                editable:
+                  engines.fib.entryRatio: { kind: num, lo: 0.382, hi: 0.886 }
+                  confluence.minConfluence: { kind: int, lo: 1, hi: 6 }
+                  engines.smc.enabled: { kind: bool }
+                  engines.smc.biasTfs: { kind: enum, options: [[H4], [H1], [H4, H1]] }
+                  zones.kinds: { kind: subset, options: [OB, FVG, BREAKER, SD, SWAP, FIB] }
+                  engines.priority: { kind: permutation, options: [smc, structure, fib] }
+                  exit: { kind: exit }
+                locked: [risk.slUsd, risk.costR]
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '503': { $ref: '#/components/responses/BotStale' }
+
+  /configs/{version}/{id}:
+    get:
+      tags: [configs]
+      operationId: getConfig
+      summary: One config row
+      x-min-role: viewer
+      parameters:
+        - name: version
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ConfigVersion' }
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Config' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # -------------------------------------------------------------- commands
+  /commands:
+    post:
+      tags: [commands]
+      operationId: createCommand
+      summary: Queue a command for bot v4
+      description: |
+        Inserts a `bot_command` row (`status=queued`) and writes a `command` audit row. The bot
+        picks it up within one tick (≤ ~63 s); a command still queued after 10 minutes becomes
+        `expired`. Poll `GET /commands/{id}` (2 s) until `done | failed | expired`.
+
+        Minimum role per type: `pause`, `resume`, `cancel`, `propose` → operator;
+        `set_forward_mode`, `activate`, `reject` → owner.
+        Arg validation here is shape only (types, required fields). Domain validation
+        (bounds, locked keys, signal liveness, config status) is done by the bot and arrives as
+        `status=failed` with the bot's message.
+      x-min-role: operator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommandRequest' }
+            examples:
+              pause: { value: { type: pause, args: {} } }
+              cancel: { value: { type: cancel, args: { signal_id: 1042 } } }
+              propose:
+                value:
+                  type: propose
+                  args: { mode: moderate, path: engines.fib.entryRatio, value: 0.705, rationale: 'deeper fib entries had better MAE last week' }
+              activate: { value: { type: activate, args: { config_id: 34 } } }
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [command]
+                properties:
+                  command: { $ref: '#/components/schemas/Command' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/InvalidArgs' }
+    get:
+      tags: [commands]
+      operationId: listCommands
+      summary: Command history (newest first)
+      x-min-role: viewer
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommandPage' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /commands/{id}:
+    get:
+      tags: [commands]
+      operationId: getCommand
+      summary: One command (poll target)
+      x-min-role: viewer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Command' }
+              examples:
+                queued:
+                  value:
+                    id: 42
+                    bot: v4
+                    type: pause
+                    args: {}
+                    requested_by: 123456789
+                    requested_by_name: Ana
+                    status: queued
+                    result: null
+                    created_at: '2026-11-27T07:16:00Z'
+                    finished_at: null
+                done:
+                  value:
+                    id: 43
+                    bot: v4
+                    type: cancel
+                    args: { signal_id: 1042 }
+                    requested_by: 123456789
+                    requested_by_name: Ana
+                    status: done
+                    result: { message: 'Ditutup manual 4093.00 · +0.71R', signal_id: 1042, action: closed, exit_price: 4093.0, r_net: 0.71, outcome: tp1 }
+                    created_at: '2026-11-27T07:16:00Z'
+                    finished_at: '2026-11-27T07:16:41Z'
+                failed:
+                  value:
+                    id: 44
+                    bot: v4
+                    type: propose
+                    args: { mode: moderate, path: risk.slUsd, value: 6, rationale: x }
+                    requested_by: 123456789
+                    requested_by_name: Ana
+                    status: failed
+                    result: { message: 'risk.slUsd is locked' }
+                    created_at: '2026-11-27T07:17:00Z'
+                    finished_at: '2026-11-27T07:17:40Z'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- market
+  /market/bars:
+    get:
+      tags: [market]
+      operationId: getMarketBars
+      summary: XAUUSD candles from the bots' feed
+      description: |
+        Returns up to `limit` closed bars with open time `< to` (unix seconds), ascending.
+        Without `to`, returns the latest closed bars plus the `forming` bar. With `to`,
+        `forming` is null. When `to` is older than the oldest cached biquote bar the bars come
+        from bot v4 recordings (merged, deduped by open time); `source` is `recording` if any
+        returned bar came from a recording. Gaps from bot downtime are returned as-is.
+      x-min-role: viewer
+      parameters:
+        - name: tf
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Timeframe' }
+        - name: to
+          in: query
+          description: Exclusive upper bound, unix seconds (bar open time).
+          schema: { type: integer, format: int64 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bars' }
+              example:
+                tf: M15
+                source: biquote
+                bars:
+                  - [1795738500, 4094.1, 4096.8, 4093.2, 4095.9, 1532]
+                  - [1795739400, 4095.9, 4097.0, 4091.4, 4092.3, 1810]
+                forming: [1795740300, 4092.3, 4093.5, 4091.0, 4093.1, 402]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '503':
+          description: '`upstream_unavailable`: biquote unreachable and no cached or recorded bars'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  /market/stream:
+    get:
+      tags: [market]
+      operationId: streamMarket
+      summary: Live forming-bar updates (Server-Sent Events)
+      description: |
+        `text/event-stream`. Each event's `data` is one JSON object:
+        - `event: bar` → `StreamBarEvent` (forming bar update, many per minute)
+        - `event: close` → `StreamBarEvent` (bar closed, final OHLC)
+        - `event: market` → `StreamMarketEvent` (on connect and on change)
+        - `event: feed` → `StreamFeedEvent` (bot v4 feed from heartbeat, on connect and every 30 s)
+        The server sends a comment line (`: ping`) every 15 s. The browser's `EventSource`
+        reconnects on its own; after a reconnect the client should refetch the latest bars.
+      x-min-role: viewer
+      parameters:
+        - name: tf
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Timeframe' }
+      responses:
+        '200':
+          description: SSE stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+              example: |
+                event: market
+                data: {"state":"open","stale":false}
+
+                event: bar
+                data: {"tf":"M15","bar":[1795740300,4092.3,4093.5,4091.0,4093.4,431]}
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  # ------------------------------------------------------------------ team
+  /users:
+    get:
+      tags: [team]
+      operationId: listUsers
+      summary: Team members
+      x-min-role: owner
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [team]
+      operationId: createUser
+      summary: Add a member by Telegram user id
+      x-min-role: owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserCreate' }
+      responses:
+        '201':
+          description: Created (audit `user_add`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: '`user_exists`'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '422': { $ref: '#/components/responses/InvalidArgs' }
+
+  /users/{telegram_id}:
+    patch:
+      tags: [team]
+      operationId: updateUser
+      summary: Change role, display name, or deactivate (revokes sessions)
+      x-min-role: owner
+      parameters:
+        - name: telegram_id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserUpdate' }
+      responses:
+        '200':
+          description: Updated (audit `user_update`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`last_owner`: the last active owner cannot be demoted or deactivated'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '422': { $ref: '#/components/responses/InvalidArgs' }
+
+  /audit:
+    get:
+      tags: [team]
+      operationId: listAudit
+      summary: Audit log (newest first)
+      x-min-role: owner
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditPage' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sid
+
+  parameters:
+    Source:
+      name: source
+      in: query
+      required: true
+      schema: { $ref: '#/components/schemas/Source' }
+    Mode:
+      name: mode
+      in: query
+      required: true
+      schema: { $ref: '#/components/schemas/Mode' }
+    ModeOptional:
+      name: mode
+      in: query
+      schema: { $ref: '#/components/schemas/Mode' }
+    ConfigId:
+      name: config_id
+      in: query
+      description: '`config_id` for bot-v3 rows, `config_v4_id` for bot-v4 rows (resolved by source).'
+      schema: { type: integer }
+    Engine:
+      name: engine
+      in: query
+      description: v4 only. On bot-v3 → 400 `v4_only`.
+      schema: { $ref: '#/components/schemas/Engine' }
+    Shadow:
+      name: shadow
+      in: query
+      description: v4 only. `false` (default) = issued rows only, `true` = shadow rows only. There is no "both".
+      schema: { type: boolean, default: false }
+    SignalStatusFilter:
+      name: status
+      in: query
+      description: '`open` = pending + triggered.'
+      schema:
+        type: string
+        enum: [open, pending, triggered, closed, cancelled]
+    OutcomeFilter:
+      name: outcome
+      in: query
+      schema: { $ref: '#/components/schemas/Outcome' }
+    DirectionFilter:
+      name: direction
+      in: query
+      schema: { $ref: '#/components/schemas/Direction' }
+    From:
+      name: from
+      in: query
+      description: First WIB day, inclusive.
+      schema: { type: string, format: date }
+    To:
+      name: to
+      in: query
+      description: Last WIB day, inclusive.
+      schema: { type: string, format: date }
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor from the previous page's `next_cursor`.
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: '`invalid_param`, `missing_scope` (source/mode missing), `v4_only`, or `too_many_rows`'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: missing_scope, message: 'source and mode are required' } }
+    Unauthenticated:
+      description: '`unauthenticated`: no valid session'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: '`forbidden` (role too low) or `bad_origin` (CSRF check)'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: forbidden, message: 'requires role owner' } }
+    NotFound:
+      description: '`not_found`'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    InvalidArgs:
+      description: '`invalid_args`: body shape is wrong'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    BotStale:
+      description: '`bot_stale`: no heartbeat in the last 180 s'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: bot_stale, message: 'bot v4 heartbeat is 412 s old' } }
+    RateLimited:
+      description: '`rate_limited`'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  schemas:
+    # ------------------------------------------------------------ shared
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { $ref: '#/components/schemas/ErrorCode' }
+            message: { type: string }
+    ErrorCode:
+      type: string
+      enum:
+        - unauthenticated
+        - forbidden
+        - bad_origin
+        - not_found
+        - invalid_param
+        - missing_scope
+        - v4_only
+        - too_many_rows
+        - invalid_args
+        - user_exists
+        - last_owner
+        - bot_stale
+        - invalid_login
+        - login_expired
+        - not_allowed
+        - rate_limited
+        - upstream_unavailable
+        - internal
+    Source:
+      type: string
+      enum: [bot-v3, bot-v4]
+    Mode:
+      type: string
+      enum: [safe, moderate, aggressive]
+    Engine:
+      type: string
+      enum: [smc, structure, fib]
+    Direction:
+      type: string
+      enum: [long, short]
+    Role:
+      type: string
+      enum: [viewer, operator, owner]
+    Timeframe:
+      type: string
+      enum: [M1, M5, M15, M30, H1, H4, D1]
+    SignalStatus:
+      type: string
+      enum: [pending, triggered, closed, cancelled]
+    Outcome:
+      type: string
+      description: |
+        v3: `win` (TP2), `partial`, `loss`, `breakeven`.
+        v4: `tp1`…`tp4` (N ladder parts filled), `loss`, and for a force/manual close with no
+        fill `breakeven` / `win` / `loss`.
+      enum: [win, loss, breakeven, partial, tp1, tp2, tp3, tp4]
+    Scope:
+      type: object
+      description: Echo of the scope the numbers were computed over.
+      required: [source, mode, config_id, engine, shadow, from, to]
+      properties:
+        source: { $ref: '#/components/schemas/Source' }
+        mode: { $ref: '#/components/schemas/Mode' }
+        config_id: { type: [integer, 'null'] }
+        engine:
+          oneOf:
+            - { $ref: '#/components/schemas/Engine' }
+            - { type: 'null' }
+        shadow: { type: boolean }
+        from: { type: [string, 'null'], format: date }
+        to: { type: [string, 'null'], format: date }
+
+    # ------------------------------------------------------------ auth
+    TelegramAuthData:
+      type: object
+      description: The object the Telegram Login Widget passes to its callback, unchanged.
+      required: [id, first_name, auth_date, hash]
+      properties:
+        id: { type: integer, format: int64 }
+        first_name: { type: string }
+        last_name: { type: string }
+        username: { type: string }
+        photo_url: { type: string }
+        auth_date: { type: integer, format: int64 }
+        hash: { type: string }
+    Me:
+      type: object
+      required: [telegram_id, display_name, username, role]
+      properties:
+        telegram_id: { type: integer, format: int64 }
+        display_name: { type: string }
+        username: { type: [string, 'null'] }
+        role: { $ref: '#/components/schemas/Role' }
+
+    # ------------------------------------------------------------ status
+    Status:
+      type: object
+      required: [server_time, v4, v3]
+      properties:
+        server_time: { type: string, format: date-time }
+        v4:
+          type: object
+          required: [heartbeat, settings]
+          properties:
+            heartbeat:
+              description: Null when the bot never wrote a heartbeat.
+              oneOf:
+                - { $ref: '#/components/schemas/Heartbeat' }
+                - { type: 'null' }
+            settings:
+              description: Desired state. Null before the bot seeds its row.
+              oneOf:
+                - { $ref: '#/components/schemas/BotSettings' }
+                - { type: 'null' }
+        v3:
+          type: object
+          description: v3 is frozen and has no heartbeat. Only the last signal time per mode.
+          required: [last_signal_at]
+          properties:
+            last_signal_at:
+              type: object
+              required: [safe, moderate, aggressive]
+              properties:
+                safe: { type: [string, 'null'], format: date-time }
+                moderate: { type: [string, 'null'], format: date-time }
+                aggressive: { type: [string, 'null'], format: date-time }
+    Heartbeat:
+      type: object
+      required: [at, started_at, age_s, stale, payload]
+      properties:
+        at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        age_s: { type: integer, description: 'server_time − at, seconds' }
+        stale: { type: boolean, description: 'age_s > 180' }
+        payload: { $ref: '#/components/schemas/HeartbeatPayload' }
+    HeartbeatPayload:
+      type: object
+      required: [feed, paused, forward_mode, modes, last_error]
+      properties:
+        feed: { $ref: '#/components/schemas/FeedState' }
+        paused: { type: boolean }
+        forward_mode: { $ref: '#/components/schemas/Mode' }
+        modes:
+          type: object
+          required: [safe, moderate, aggressive]
+          properties:
+            safe: { $ref: '#/components/schemas/ModeRuntime' }
+            moderate: { $ref: '#/components/schemas/ModeRuntime' }
+            aggressive: { $ref: '#/components/schemas/ModeRuntime' }
+        last_error: { type: [string, 'null'] }
+    FeedState:
+      type: object
+      required: [active, provider, switched_at]
+      properties:
+        active: { type: string, enum: [primary, backup] }
+        provider: { type: string, description: '`biquote` (primary) or `ctrader` (backup)', example: biquote }
+        switched_at: { type: [string, 'null'], format: date-time, description: Last real failover switch. }
+    ModeRuntime:
+      type: object
+      required: [config_id, draining, live, paused]
+      properties:
+        config_id: { type: integer, description: Active config id. }
+        draining:
+          type: array
+          items: { type: integer }
+          description: Old config ids still finishing their live signals after an activation.
+        live: { type: integer, description: 'Live issued signals (active + draining units).' }
+        paused: { type: boolean }
+    BotSettings:
+      type: object
+      required: [paused, forward_mode, updated_at, updated_by]
+      properties:
+        paused: { type: boolean }
+        forward_mode: { $ref: '#/components/schemas/Mode' }
+        updated_at: { type: string, format: date-time }
+        updated_by:
+          type: [string, 'null']
+          description: "`telegram:<from.id>`, `web:<telegram_id>`, or `seed`"
+
+    # ------------------------------------------------------------ signals
+    TpHit:
+      type: object
+      required: [k, at]
+      properties:
+        k: { type: integer, minimum: 1, maximum: 4, description: TP index. }
+        at: { type: string, format: date-time }
+    Signal:
+      type: object
+      description: |
+        List shape. Prices are XAUUSD; 1 pip = $0.10. v3 rows have only `tp1`/`tp2`
+        (`tp3`/`tp4` null) and v3 `tp_hits` holds at most `{k:1}` (from `tp1_at`).
+        `config_id` resolves to `config_id` (v3) or `config_v4_id` (v4).
+      required:
+        - id
+        - created_at
+        - source
+        - mode
+        - config_id
+        - engine
+        - shadow
+        - direction
+        - timeframe
+        - entry
+        - sl
+        - tp1
+        - tp2
+        - tp3
+        - tp4
+        - status
+        - outcome
+        - triggered_at
+        - closed_at
+        - exit_price
+        - r_net
+        - r_net_v3
+        - pnl_pips
+        - tp_hits
+        - shadow_reason
+        - notes
+      properties:
+        id: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        source: { $ref: '#/components/schemas/Source' }
+        mode: { $ref: '#/components/schemas/Mode' }
+        config_id: { type: [integer, 'null'] }
+        engine:
+          description: v4 only; null for v3.
+          oneOf:
+            - { $ref: '#/components/schemas/Engine' }
+            - { type: 'null' }
+        shadow: { type: boolean }
+        direction: { $ref: '#/components/schemas/Direction' }
+        timeframe: { type: [string, 'null'] }
+        entry: { type: number }
+        sl: { type: number }
+        tp1: { type: [number, 'null'] }
+        tp2: { type: [number, 'null'] }
+        tp3: { type: [number, 'null'] }
+        tp4: { type: [number, 'null'] }
+        status: { $ref: '#/components/schemas/SignalStatus' }
+        outcome:
+          oneOf:
+            - { $ref: '#/components/schemas/Outcome' }
+            - { type: 'null' }
+        triggered_at: { type: [string, 'null'], format: date-time }
+        closed_at: { type: [string, 'null'], format: date-time }
+        exit_price: { type: [number, 'null'] }
+        r_net: { type: [number, 'null'] }
+        r_net_v3: { type: [number, 'null'], description: v4 only. }
+        pnl_pips: { type: [number, 'null'] }
+        tp_hits:
+          type: array
+          items: { $ref: '#/components/schemas/TpHit' }
+        shadow_reason: { type: [string, 'null'] }
+        notes: { type: [string, 'null'] }
+    SignalDetail:
+      allOf:
+        - $ref: '#/components/schemas/Signal'
+        - type: object
+          required: [mfe_pips, mae_pips, rr_planned, entry_reason, sl_reason, confluence, setup, tg_message_id, poi_identity]
+          properties:
+            mfe_pips: { type: [number, 'null'] }
+            mae_pips: { type: [number, 'null'] }
+            rr_planned: { type: [number, 'null'], description: 'TP1 R:R as planned (generated column).' }
+            entry_reason: { type: [string, 'null'] }
+            sl_reason: { type: [string, 'null'] }
+            confluence:
+              description: v4 only.
+              oneOf:
+                - { $ref: '#/components/schemas/Confluence' }
+                - { type: 'null' }
+            setup:
+              description: Raw setup JSON as journaled by the bot. Shape differs per version.
+              type: [object, 'null']
+              additionalProperties: true
+            tg_message_id: { type: [integer, 'null'], format: int64 }
+            poi_identity: { type: [string, 'null'] }
+    Confluence:
+      type: object
+      required: [n, items]
+      properties:
+        n: { type: integer }
+        items:
+          type: array
+          description: The signal's own zone is always first.
+          items: { $ref: '#/components/schemas/ConfluenceItem' }
+    ConfluenceItem:
+      type: object
+      required: [kinds]
+      properties:
+        kinds:
+          type: array
+          items: { type: string }
+          example: [FVG, OB]
+        tf: { type: string, description: Absent for SWEEP items. }
+        lo: { type: number }
+        hi: { type: number }
+        name: { type: [string, 'null'], description: Liquidity level name for SWEEP items. }
+    SignalPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Signal' }
+        next_cursor: { type: [string, 'null'] }
+
+    # ------------------------------------------------------------ performance
+    Metrics:
+      type: object
+      description: |
+        Definitions (spec §7.2), over one scope:
+        `n` rows; `filled` triggered_at not null; `open` pending/triggered; `resolved`
+        closed/cancelled; `closed` status closed; `wins`/`losses`/`flat` closed with r_net >0/<0/=0;
+        `win_rate` = wins/closed (null if closed = 0); `total_r` = sum(r_net) over resolved;
+        `expectancy_r` = total_r/resolved (null if resolved = 0); `total_r_v3rule` v4 only,
+        sum(r_net_v3); `pips` = sum(pnl_pips) over closed; MFE/MAE averages over closed.
+        `low_sample` = n < min_sample.
+      required:
+        - n
+        - filled
+        - open
+        - resolved
+        - closed
+        - wins
+        - losses
+        - flat
+        - win_rate
+        - total_r
+        - expectancy_r
+        - total_r_v3rule
+        - pips
+        - avg_mfe_pips
+        - avg_mae_pips
+        - low_sample
+        - outcomes
+      properties:
+        n: { type: integer }
+        filled: { type: integer }
+        open: { type: integer }
+        resolved: { type: integer }
+        closed: { type: integer }
+        wins: { type: integer }
+        losses: { type: integer }
+        flat: { type: integer }
+        win_rate: { type: [number, 'null'], description: 0–1 }
+        total_r: { type: number }
+        expectancy_r: { type: [number, 'null'] }
+        total_r_v3rule: { type: [number, 'null'], description: v4 only; null for v3. }
+        pips: { type: [number, 'null'] }
+        avg_mfe_pips: { type: [number, 'null'] }
+        avg_mae_pips: { type: [number, 'null'] }
+        low_sample: { type: boolean }
+        outcomes: { $ref: '#/components/schemas/OutcomeCounts' }
+    OutcomeCounts:
+      type: object
+      description: |
+        Outcome and cancel-reason counts, matching `signal_stats_v3` / `signal_stats_v4`.
+        v3 keys: `tp2`, `partial`, `loss`, `missed_tp1`, `expired`.
+        v4 keys: `tp1`…`tp4`, `loss`, `force_closed`, `missed_tp1`, `expired`, `unresolved`,
+        `invalidated`, `manual_closed` (web close-at-market; also included in the totals).
+        Keys not applicable to the source are omitted.
+      properties:
+        tp1: { type: integer }
+        tp2: { type: integer }
+        tp3: { type: integer }
+        tp4: { type: integer }
+        partial: { type: integer }
+        loss: { type: integer }
+        force_closed: { type: integer }
+        missed_tp1: { type: integer }
+        expired: { type: integer }
+        unresolved: { type: integer }
+        invalidated: { type: integer }
+        manual_closed: { type: integer }
+    SummaryRow:
+      type: object
+      required: [key, start, config_id, metrics]
+      properties:
+        key:
+          type: string
+          description: '`YYYY-MM-DD` (day), ISO week `YYYY-Www` (week), or the config id as a string (config).'
+        start: { type: [string, 'null'], format: date, description: 'First WIB day of the period; null for group_by=config.' }
+        config_id: { type: [integer, 'null'], description: Set for group_by=config. }
+        metrics: { $ref: '#/components/schemas/Metrics' }
+    PerformanceSummary:
+      type: object
+      required: [scope, min_sample, group_by, rows, totals]
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+        min_sample: { type: integer }
+        group_by: { type: string, enum: [day, week, config] }
+        rows:
+          type: array
+          items: { $ref: '#/components/schemas/SummaryRow' }
+        totals: { $ref: '#/components/schemas/Metrics' }
+    EquityPoint:
+      type: object
+      required: [t, signal_id, r, cum_r, drawdown]
+      properties:
+        t: { type: string, format: date-time, description: 'coalesce(closed_at, created_at)' }
+        signal_id: { type: integer, format: int64 }
+        r: { type: number }
+        cum_r: { type: number }
+        drawdown: { type: number, minimum: 0 }
+    Equity:
+      type: object
+      required: [scope, min_sample, points, summary, markers]
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+        min_sample: { type: integer }
+        points:
+          type: array
+          items: { $ref: '#/components/schemas/EquityPoint' }
+        summary:
+          type: object
+          required: [n, total_r, max_drawdown, longest_losing_streak, low_sample]
+          properties:
+            n: { type: integer }
+            total_r: { type: number }
+            max_drawdown: { type: number }
+            longest_losing_streak: { type: integer }
+            low_sample: { type: boolean }
+        markers:
+          type: array
+          items:
+            type: object
+            required: [config_id, activated_at]
+            properties:
+              config_id: { type: integer }
+              activated_at: { type: string, format: date-time }
+    BreakdownDim:
+      type: string
+      enum: [hour, weekday, session, direction, engine, zone_kind]
+    BreakdownCell:
+      type: object
+      required: [key, key2, n, wins, losses, win_rate, total_r, expectancy_r, low_sample]
+      properties:
+        key: { type: string }
+        key2: { type: [string, 'null'], description: Set when dim2 is given. }
+        n: { type: integer }
+        wins: { type: integer }
+        losses: { type: integer }
+        win_rate: { type: [number, 'null'] }
+        total_r: { type: number }
+        expectancy_r: { type: [number, 'null'] }
+        low_sample: { type: boolean }
+    Breakdown:
+      type: object
+      required: [scope, min_sample, dim, dim2, cells]
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+        min_sample: { type: integer }
+        dim: { $ref: '#/components/schemas/BreakdownDim' }
+        dim2:
+          oneOf:
+            - { $ref: '#/components/schemas/BreakdownDim' }
+            - { type: 'null' }
+        cells:
+          type: array
+          items: { $ref: '#/components/schemas/BreakdownCell' }
+    CalendarDay:
+      type: object
+      required: [date, n, wins, losses, total_r, low_sample]
+      properties:
+        date: { type: string, format: date }
+        n: { type: integer }
+        wins: { type: integer }
+        losses: { type: integer }
+        total_r: { type: number }
+        low_sample: { type: boolean }
+    Calendar:
+      type: object
+      required: [scope, min_sample, month, days]
+      properties:
+        scope: { $ref: '#/components/schemas/Scope' }
+        min_sample: { type: integer }
+        month: { type: string, example: '2026-11' }
+        days:
+          type: array
+          items: { $ref: '#/components/schemas/CalendarDay' }
+
+    # ------------------------------------------------------------ configs
+    ConfigVersion:
+      type: string
+      enum: [v3, v4]
+    ConfigStatus:
+      type: string
+      enum: [proposed, active, retired, rejected]
+    DiffEntry:
+      type: object
+      description: Generic JSON dotted-path diff (no domain logic). `old`/`new` absent on add/remove.
+      required: [path, op]
+      properties:
+        path: { type: string, example: engines.fib.entryRatio }
+        op: { type: string, enum: [changed, added, removed] }
+        old: {}
+        new: {}
+    ConfigPerf:
+      type: object
+      description: Compact performance line for this config's own issued rows (§7.2 names).
+      required: [n, closed, win_rate, total_r, expectancy_r, low_sample]
+      properties:
+        n: { type: integer }
+        closed: { type: integer }
+        win_rate: { type: [number, 'null'] }
+        total_r: { type: number }
+        expectancy_r: { type: [number, 'null'] }
+        low_sample: { type: boolean }
+    Config:
+      type: object
+      required: [id, version, mode, status, parent_id, created_by, rationale, created_at, activated_at, params, diff_vs_parent, perf]
+      properties:
+        id: { type: integer }
+        version: { $ref: '#/components/schemas/ConfigVersion' }
+        mode: { $ref: '#/components/schemas/Mode' }
+        status: { $ref: '#/components/schemas/ConfigStatus' }
+        parent_id: { type: [integer, 'null'] }
+        created_by: { type: string, enum: [seed, agent, user] }
+        rationale: { type: [string, 'null'], description: 'Web proposals end with " — via web by <name>".' }
+        created_at: { type: string, format: date-time }
+        activated_at: { type: [string, 'null'], format: date-time }
+        params:
+          type: object
+          additionalProperties: true
+        diff_vs_parent:
+          type: array
+          description: Empty when there is no parent.
+          items: { $ref: '#/components/schemas/DiffEntry' }
+        perf: { $ref: '#/components/schemas/ConfigPerf' }
+    ConfigModeGroup:
+      type: object
+      required: [mode, active, proposed, history]
+      properties:
+        mode: { $ref: '#/components/schemas/Mode' }
+        active:
+          oneOf:
+            - { $ref: '#/components/schemas/Config' }
+            - { type: 'null' }
+        proposed:
+          type: array
+          description: Newest first. v4 holds at most one.
+          items: { $ref: '#/components/schemas/Config' }
+        history:
+          type: array
+          description: Retired and rejected rows, newest first. Follow `parent_id` for lineage.
+          items: { $ref: '#/components/schemas/Config' }
+    ConfigList:
+      type: object
+      required: [version, min_sample, modes]
+      properties:
+        version: { $ref: '#/components/schemas/ConfigVersion' }
+        min_sample: { type: integer }
+        modes:
+          type: array
+          items: { $ref: '#/components/schemas/ConfigModeGroup' }
+    EditableKey:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [num, int, bool, enum, subset, permutation, exit] }
+        lo: { type: number, description: num/int }
+        hi: { type: number, description: num/int }
+        options:
+          type: array
+          description: enum (each option is a JSON value, may be an array), subset, permutation.
+          items: {}
+    EditableDescriptor:
+      type: object
+      required: [heartbeat_at, editable, locked]
+      properties:
+        heartbeat_at: { type: string, format: date-time }
+        editable:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/EditableKey' }
+        locked:
+          type: array
+          items: { type: string }
+
+    # ------------------------------------------------------------ commands
+    CommandType:
+      type: string
+      enum: [pause, resume, cancel, set_forward_mode, propose, activate, reject]
+    CommandStatus:
+      type: string
+      enum: [queued, done, failed, expired]
+    EmptyArgs:
+      type: object
+      additionalProperties: false
+    CancelArgs:
+      type: object
+      required: [signal_id]
+      additionalProperties: false
+      properties:
+        signal_id: { type: integer, format: int64 }
+    ForwardModeArgs:
+      type: object
+      required: [mode]
+      additionalProperties: false
+      properties:
+        mode: { $ref: '#/components/schemas/Mode' }
+    ProposeArgs:
+      type: object
+      required: [mode, path, value, rationale]
+      additionalProperties: false
+      properties:
+        mode: { $ref: '#/components/schemas/Mode' }
+        path: { type: string, description: 'One dotted path from the editable descriptor.' }
+        value: { description: Any JSON value matching the path's descriptor. }
+        rationale: { type: string, minLength: 1, maxLength: 500 }
+    ConfigIdArgs:
+      type: object
+      required: [config_id]
+      additionalProperties: false
+      properties:
+        config_id: { type: integer }
+    CommandRequest:
+      oneOf:
+        - $ref: '#/components/schemas/PauseRequest'
+        - $ref: '#/components/schemas/ResumeRequest'
+        - $ref: '#/components/schemas/CancelRequest'
+        - $ref: '#/components/schemas/ForwardModeRequest'
+        - $ref: '#/components/schemas/ProposeRequest'
+        - $ref: '#/components/schemas/ActivateRequest'
+        - $ref: '#/components/schemas/RejectRequest'
+      discriminator:
+        propertyName: type
+        mapping:
+          pause: '#/components/schemas/PauseRequest'
+          resume: '#/components/schemas/ResumeRequest'
+          cancel: '#/components/schemas/CancelRequest'
+          set_forward_mode: '#/components/schemas/ForwardModeRequest'
+          propose: '#/components/schemas/ProposeRequest'
+          activate: '#/components/schemas/ActivateRequest'
+          reject: '#/components/schemas/RejectRequest'
+    PauseRequest:
+      type: object
+      required: [type, args]
+      properties:
+        type: { type: string, const: pause }
+        args: { $ref: '#/components/schemas/EmptyArgs' }
+    ResumeRequest:
+      type: object
+      required: [type, args]
+      properties:
+        type: { type: string, const: resume }
+        args: { $ref: '#/components/schemas/EmptyArgs' }
+    CancelRequest:
+      type: object
+      required: [type, args]
+      properties:
+        type: { type: string, const: cancel }
+        args: { $ref: '#/components/schemas/CancelArgs' }
+    ForwardModeRequest:
+      type: object
+      required: [type, args]
+      properties:
+        type: { type: string, const: set_forward_mode }
+        args: { $ref: '#/components/schemas/ForwardModeArgs' }
+    ProposeRequest:
+      type: object
+      required: [type, args]
+      properties:
+        type: { type: string, const: propose }
+        args: { $ref: '#/components/schemas/ProposeArgs' }
+    ActivateRequest:
+      type: object
+      required: [type, args]
+      properties:
+        type: { type: string, const: activate }
+        args: { $ref: '#/components/schemas/ConfigIdArgs' }
+    RejectRequest:
+      type: object
+      required: [type, args]
+      properties:
+        type: { type: string, const: reject }
+        args: { $ref: '#/components/schemas/ConfigIdArgs' }
+    CommandResult:
+      type: object
+      description: |
+        `message` is the bot's own text (Indonesian), shown verbatim. Type-specific extras:
+        - `set_forward_mode`: `forward_mode`
+        - `cancel`: `signal_id`, `action` (`cancelled` | `closed`), and when closed `exit_price`, `r_net`, `outcome`
+        - `propose`: `config_id`, `parent_id`, `replaced_id` (nullable), `diff` (string[])
+        - `activate`: `mode`, `config_id`, `old_id`, `diff` (string[])
+        - expired rows: `message` only
+      required: [message]
+      additionalProperties: true
+      properties:
+        message: { type: string }
+        forward_mode: { $ref: '#/components/schemas/Mode' }
+        signal_id: { type: integer, format: int64 }
+        action: { type: string, enum: [cancelled, closed] }
+        exit_price: { type: [number, 'null'] }
+        r_net: { type: [number, 'null'] }
+        outcome:
+          oneOf:
+            - { $ref: '#/components/schemas/Outcome' }
+            - { type: 'null' }
+        config_id: { type: integer }
+        parent_id: { type: integer }
+        replaced_id: { type: [integer, 'null'] }
+        old_id: { type: integer }
+        mode: { $ref: '#/components/schemas/Mode' }
+        diff:
+          type: array
+          items: { type: string }
+    Command:
+      type: object
+      required: [id, bot, type, args, requested_by, requested_by_name, status, result, created_at, finished_at]
+      properties:
+        id: { type: integer, format: int64 }
+        bot: { type: string, const: v4 }
+        type: { $ref: '#/components/schemas/CommandType' }
+        args:
+          type: object
+          additionalProperties: true
+        requested_by: { type: integer, format: int64 }
+        requested_by_name: { type: string }
+        status: { $ref: '#/components/schemas/CommandStatus' }
+        result:
+          oneOf:
+            - { $ref: '#/components/schemas/CommandResult' }
+            - { type: 'null' }
+        created_at: { type: string, format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
+    CommandPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Command' }
+        next_cursor: { type: [string, 'null'] }
+
+    # ------------------------------------------------------------ market
+    Bar:
+      type: array
+      description: '[open time (unix seconds), open, high, low, close, volume]'
+      prefixItems:
+        - { type: integer, format: int64 }
+        - { type: number }
+        - { type: number }
+        - { type: number }
+        - { type: number }
+        - { type: number }
+      minItems: 6
+      maxItems: 6
+      items: { type: number }
+    Bars:
+      type: object
+      required: [tf, bars, forming, source]
+      properties:
+        tf: { $ref: '#/components/schemas/Timeframe' }
+        bars:
+          type: array
+          items: { $ref: '#/components/schemas/Bar' }
+        forming:
+          oneOf:
+            - { $ref: '#/components/schemas/Bar' }
+            - { type: 'null' }
+        source: { type: string, enum: [biquote, recording] }
+    StreamBarEvent:
+      type: object
+      required: [tf, bar]
+      properties:
+        tf: { $ref: '#/components/schemas/Timeframe' }
+        bar: { $ref: '#/components/schemas/Bar' }
+    StreamMarketEvent:
+      type: object
+      required: [state, stale]
+      properties:
+        state: { type: string, enum: [open, closed] }
+        stale: { type: boolean, description: No tick for longer than expected while the market is open. }
+    StreamFeedEvent:
+      type: object
+      required: [feed, heartbeat_at, stale]
+      properties:
+        feed:
+          oneOf:
+            - { $ref: '#/components/schemas/FeedState' }
+            - { type: 'null' }
+        heartbeat_at: { type: [string, 'null'], format: date-time }
+        stale: { type: boolean, description: Bot heartbeat older than 180 s. }
+
+    # ------------------------------------------------------------ team
+    User:
+      type: object
+      required: [telegram_id, display_name, username, role, active, created_at, created_by]
+      properties:
+        telegram_id: { type: integer, format: int64 }
+        display_name: { type: string }
+        username: { type: [string, 'null'] }
+        role: { $ref: '#/components/schemas/Role' }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        created_by: { type: [integer, 'null'], format: int64 }
+    UserCreate:
+      type: object
+      required: [telegram_id, display_name, role]
+      additionalProperties: false
+      properties:
+        telegram_id: { type: integer, format: int64 }
+        display_name: { type: string, minLength: 1, maxLength: 100 }
+        username: { type: [string, 'null'] }
+        role: { $ref: '#/components/schemas/Role' }
+    UserUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        display_name: { type: string, minLength: 1, maxLength: 100 }
+        role: { $ref: '#/components/schemas/Role' }
+        active: { type: boolean, description: false revokes every session of the user. }
+    AuditEntry:
+      type: object
+      required: [id, at, telegram_id, display_name, action, target, payload]
+      properties:
+        id: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
+        telegram_id: { type: [integer, 'null'], format: int64, description: Null for denied logins by unknown users. }
+        display_name: { type: [string, 'null'], description: Joined from web.users when known. }
+        action:
+          type: string
+          enum: [login, login_denied, logout, command, user_add, user_update, export]
+        target: { type: [string, 'null'], example: 'bot_command:42' }
+        payload:
+          type: [object, 'null']
+          additionalProperties: true
+    AuditPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AuditEntry' }
+        next_cursor: { type: [string, 'null'] }
