@@ -87,6 +87,31 @@ func TestScopeGuards(t *testing.T) {
 	}
 }
 
+func TestSignalFilterReviewBias(t *testing.T) {
+	for q, code := range map[string]string{
+		"source=bot-v3&review=valid": "v4_only",
+		"source=bot-v3&d1_bias=with": "v4_only",
+		"source=bot-v4&d1_bias=up":   "invalid_param",
+		"source=bot-v4&review=maybe": "invalid_param",
+	} {
+		v, _ := url.ParseQuery(q)
+		_, _, err := signalFilter(v)
+		if e, ok := err.(*errResp); !ok || e.code != code {
+			t.Errorf("%q: got %v, want %s", q, err, code)
+		}
+	}
+	v, _ := url.ParseQuery("source=bot-v4&d1_bias=with&review=none")
+	w, _, err := signalFilter(v)
+	if err != nil || !strings.Contains(w.sql(), "bias->>'D1'") || !strings.Contains(w.sql(), "not exists") {
+		t.Fatalf("%v %v", w, err)
+	}
+	v, _ = url.ParseQuery("source=bot-v4&review=invalid")
+	w, _, _ = signalFilter(v)
+	if !strings.Contains(w.sql(), "r.verdict = $") || w.args[len(w.args)-1] != "invalid" {
+		t.Fatalf("review=invalid: %s %v", w.sql(), w.args)
+	}
+}
+
 func TestDiffJSON(t *testing.T) {
 	d := diffJSON([]byte(`{"a":{"b":1,"c":[1,2]},"x":true,"gone":1}`), []byte(`{"a":{"b":2,"c":[1,2]},"x":true,"new":{"k":"v"}}`))
 	got, _ := json.Marshal(d)

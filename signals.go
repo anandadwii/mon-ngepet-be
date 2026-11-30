@@ -173,6 +173,35 @@ func signalFilter(q url.Values) (*where, scope, error) {
 		}
 		w.add("s.direction = ?", d)
 	}
+	if rv := q.Get("review"); rv != "" {
+		if !s.v4() {
+			return nil, s, bad("v4_only", "review is a bot-v4 filter")
+		}
+		switch rv {
+		case "valid", "invalid":
+			w.add("exists (select 1 from web.signal_review r where r.signal_id = s.id and r.verdict = ?)", rv)
+		case "none":
+			w.add("not exists (select 1 from web.signal_review r where r.signal_id = s.id)")
+		default:
+			return nil, s, bad("invalid_param", "review must be valid, invalid or none")
+		}
+	}
+	if b := q.Get("d1_bias"); b != "" {
+		if !s.v4() {
+			return nil, s, bad("v4_only", "d1_bias is a bot-v4 filter")
+		}
+		// Rows without a D1 bias (older rows, or no structure) match neither side.
+		with := "((s.direction = 'long' and s.bias->>'D1' = 'up') or (s.direction = 'short' and s.bias->>'D1' = 'dn'))"
+		against := "((s.direction = 'long' and s.bias->>'D1' = 'dn') or (s.direction = 'short' and s.bias->>'D1' = 'up'))"
+		switch b {
+		case "with":
+			w.add(with)
+		case "against":
+			w.add(against)
+		default:
+			return nil, s, bad("invalid_param", "d1_bias must be with or against")
+		}
+	}
 	return w, s, nil
 }
 
