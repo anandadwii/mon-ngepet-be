@@ -82,11 +82,11 @@ func (a *app) authed(min int, f func(http.ResponseWriter, *http.Request, *user))
 			apiError(w, 401, "unauthenticated", "not logged in")
 			return
 		}
-		u := &user{}
-		err = a.db.QueryRow(r.Context(), `select u.telegram_id, u.display_name, u.username, u.role
-			from web.sessions s join web.users u using (telegram_id)
-			where s.id = $1 and s.revoked_at is null and s.expires_at > now() and u.active`, c.Value).
-			Scan(&u.ID, &u.Name, &u.Username, &u.Role)
+		lookup := a.session
+		if lookup == nil {
+			lookup = a.dbSession
+		}
+		u, err := lookup(r.Context(), c.Value)
 		if errors.Is(err, pgx.ErrNoRows) {
 			apiError(w, 401, "unauthenticated", "session expired")
 			return
@@ -104,6 +104,16 @@ func (a *app) authed(min int, f func(http.ResponseWriter, *http.Request, *user))
 		}
 		f(w, r, u)
 	})
+}
+
+// dbSession resolves a live session of an active user; pgx.ErrNoRows when there is none.
+func (a *app) dbSession(ctx context.Context, sid string) (*user, error) {
+	u := &user{}
+	err := a.db.QueryRow(ctx, `select u.telegram_id, u.display_name, u.username, u.role
+		from web.sessions s join web.users u using (telegram_id)
+		where s.id = $1 and s.revoked_at is null and s.expires_at > now() and u.active`, sid).
+		Scan(&u.ID, &u.Name, &u.Username, &u.Role)
+	return u, err
 }
 
 func roleName(rank int) string {

@@ -38,10 +38,6 @@ requests; an `https://` URL also makes the `sid` cookie `Secure`.
 
 ## Container
 
-```sh
-docker build -t mon-ngepet-be .
-docker run --rm -p 8080:8080 --env-file .env -v gold-smc-bot-v2_bot-var:/bot-var:ro mon-ngepet-be
-```
-
-Deploy next to the bots on the `npm-loop` network; Nginx Proxy Manager routes `/api/` here and
-everything else to `web-ui` on the same host.
+`docker compose up -d --build` builds the image and runs `web-api` on the external `npm-loop`
+network with the bot v4 volume mounted read-only at `/bot-var`. Full deployment steps (DB role,
+bot v4, FE, Nginx Proxy Manager, BotFather, smoke test): `../docs/deployment.md`.

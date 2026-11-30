@@ -22,6 +22,7 @@ type app struct {
 	minSample int
 	market    *market
 	login     *rateLimiter
+	session   func(ctx context.Context, sid string) (*user, error) // nil = dbSession; tests stub it
 }
 
 func env(k, def string) string {

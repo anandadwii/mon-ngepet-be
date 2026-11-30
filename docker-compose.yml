@@ -1,0 +1,32 @@
+# web-api on the bots' Docker host. Nginx Proxy Manager routes https://<WEB_HOST>/api/ here.
+#   docker compose up -d --build
+name: mon-ngepet-be
+
+services:
+  web-api:
+    build: .
+    container_name: web-api # NPM forwards to this hostname on npm-loop
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      REC_DIR: /bot-var/v4/rec
+      PORT: "8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [npm-loop]
+    volumes:
+      - bot-var:/bot-var:ro # bot v4 bar recordings, for chart history past biquote's window
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  bot-var:
+    external: true
+    name: gold-smc-bot-v2_bot-var
+
+networks:
+  npm-loop:
+    external: true
