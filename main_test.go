@@ -314,3 +314,41 @@ func TestSignalColsShape(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewUpsert(t *testing.T) {
+	db := journalDB(t)
+	ctx := context.Background()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) // never leaves a row behind
+	var v4, v3, uid int64
+	if err := tx.QueryRow(ctx, "select id from signals where source = 'bot-v4' order by id desc limit 1").Scan(&v4); err != nil {
+		t.Skip("no v4 signal")
+	}
+	if err := tx.QueryRow(ctx, "select telegram_id from web.users where role = 'owner' limit 1").Scan(&uid); err != nil {
+		t.Skip("no owner user")
+	}
+	if _, err := upsertReview(ctx, tx, v4, uid, "valid", nil); err != nil {
+		t.Fatal(err)
+	}
+	note := "fake breakout"
+	raw, err := upsertReview(ctx, tx, v4, uid, "invalid", &note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Review
+	json.Unmarshal(raw, &got)
+	var rows, audits int
+	tx.QueryRow(ctx, "select count(*) from web.signal_review where signal_id = $1", v4).Scan(&rows)
+	tx.QueryRow(ctx, "select count(*) from web.audit_log where action = 'review' and target = $1 and at >= now()", fmt.Sprintf("signal:%d", v4)).Scan(&audits)
+	if got.Verdict != "invalid" || got.Note == nil || *got.Note != note || rows != 1 || audits != 2 {
+		t.Errorf("got %s rows=%d audits=%d", raw, rows, audits)
+	}
+	if tx.QueryRow(ctx, "select id from signals where source = 'bot-v3' limit 1").Scan(&v3) == nil {
+		if _, err := upsertReview(ctx, tx, v3, uid, "valid", nil); err == nil {
+			t.Error("v3 signal accepted")
+		}
+	}
+}

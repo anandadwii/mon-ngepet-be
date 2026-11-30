@@ -37,6 +37,13 @@ func TestRoleMatrix(t *testing.T) {
 		{"operator", "POST", "/api/v1/commands", `{"type":"set_muted","args":{"mode":"safe","muted":true}}`, false, 403, "forbidden"},
 		{"owner", "POST", "/api/v1/commands", `{"type":"set_muted","args":{}}`, false, 422, "invalid_args"},
 		{"owner", "POST", "/api/v1/commands", `{"type":"pause","args":{}}`, true, 403, "bad_origin"},
+		// review: operator writes, validation before any DB call
+		{"viewer", "PUT", "/api/v1/signals/5/review", `{"verdict":"valid"}`, false, 403, "forbidden"},
+		{"viewer", "DELETE", "/api/v1/signals/5/review", "", false, 403, "forbidden"},
+		{"operator", "PUT", "/api/v1/signals/5/review", `{"verdict":"maybe"}`, false, 422, "invalid_args"},
+		{"operator", "PUT", "/api/v1/signals/5/review", `{"verdict":"valid","note":"` + strings.Repeat("é", 501) + `"}`, false, 422, "invalid_args"},
+		{"operator", "PUT", "/api/v1/signals/5/review", `{"verdict":"valid","x":1}`, false, 422, "invalid_args"},
+		{"operator", "PUT", "/api/v1/signals/abc/review", `{"verdict":"valid"}`, false, 404, "not_found"},
 		// team and audit: owner only
 		{"operator", "GET", "/api/v1/users", "", false, 403, "forbidden"},
 		{"operator", "POST", "/api/v1/users", `{}`, false, 403, "forbidden"},

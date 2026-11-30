@@ -240,6 +240,52 @@ paths:
           description: '`not_found`: no such id, or its source is not bot-v3/bot-v4'
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
 
+  /signals/{id}/review:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64 }
+    put:
+      tags: [signals]
+      operationId: putSignalReview
+      summary: Set the manual verdict on a v4 signal (issued or shadow)
+      description: One verdict per signal; a second PUT replaces it. Every write is audited (`action=review`).
+      x-min-role: operator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verdict]
+              additionalProperties: false
+              properties:
+                verdict: { type: string, enum: [valid, invalid] }
+                note: { type: [string, 'null'], maxLength: 500, description: 'Empty string is stored as null.' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Review' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`not_found`: no such id, or not a bot-v4 signal'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '422': { $ref: '#/components/responses/InvalidArgs' }
+    delete:
+      tags: [signals]
+      operationId: deleteSignalReview
+      summary: Clear the manual verdict (idempotent)
+      x-min-role: operator
+      responses:
+        '204': { description: Cleared (or there was none) }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /signals.csv:
     get:
       tags: [signals]

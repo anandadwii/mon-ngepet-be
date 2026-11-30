@@ -146,6 +146,8 @@ func (a *app) routes() http.Handler {
 	h("GET /signals", v, a.handleSignals)
 	h("GET /signals/{id}", v, a.handleSignal)
 	h("GET /signals.csv", v, a.handleSignalsCSV)
+	h("PUT /signals/{id}/review", op, a.handlePutReview)
+	h("DELETE /signals/{id}/review", op, a.handleDeleteReview)
 	h("GET /performance/summary", v, a.handleSummary)
 	h("GET /performance/equity", v, a.handleEquity)
 	h("GET /performance/breakdown", v, a.handleBreakdown)
