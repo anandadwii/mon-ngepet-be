@@ -336,12 +336,12 @@ paths:
       description: |
         `group_by=day|week` rows are newest first; `group_by=config` rows are ordered by
         `config_id desc`. `totals` covers the whole scope (one source × one mode), never more.
-        `group_by=mode` is the only grouping that may omit `mode`: one row per mode (key = mode,
+        `mode` is required (`missing_scope`) except with `group_by=mode`, the only grouping that may omit it: one row per mode (key = mode,
         ordered safe, moderate, aggressive) and `totals` = null, since modes are never summed.
       x-min-role: viewer
       parameters:
         - $ref: '#/components/parameters/Source'
-        - $ref: '#/components/parameters/Mode'
+        - $ref: '#/components/parameters/ModeOptional'
         - $ref: '#/components/parameters/ConfigId'
         - $ref: '#/components/parameters/Engine'
         - $ref: '#/components/parameters/Shadow'
