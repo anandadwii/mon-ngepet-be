@@ -1187,6 +1187,8 @@ components:
         - tp_hits
         - shadow_reason
         - notes
+        - bias
+        - review
       properties:
         id: { type: integer, format: int64 }
         created_at: { type: string, format: date-time }
@@ -1223,6 +1225,25 @@ components:
           items: { $ref: '#/components/schemas/TpHit' }
         shadow_reason: { type: [string, 'null'] }
         notes: { type: [string, 'null'] }
+        bias:
+          description: v4 only; bias at issue time. Null for v3 and for v4 rows before 2026-11-30.
+          oneOf:
+            - { $ref: '#/components/schemas/Bias' }
+            - { type: 'null' }
+        review:
+          description: Manual verdict from the web; null when not reviewed.
+          oneOf:
+            - { $ref: '#/components/schemas/Review' }
+            - { type: 'null' }
+    Review:
+      type: object
+      required: [verdict, note, reviewed_by, reviewer_name, reviewed_at]
+      properties:
+        verdict: { type: string, enum: [valid, invalid] }
+        note: { type: [string, 'null'] }
+        reviewed_by: { type: integer, format: int64, description: web.users.telegram_id }
+        reviewer_name: { type: [string, 'null'] }
+        reviewed_at: { type: string, format: date-time }
     SignalDetail:
       allOf:
         - $ref: '#/components/schemas/Signal'

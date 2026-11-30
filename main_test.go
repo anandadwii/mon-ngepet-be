@@ -283,3 +283,34 @@ func TestMetricsMatchView(t *testing.T) {
 		}
 	}
 }
+
+// journalDB opens the journal for DB-backed tests, or skips.
+func journalDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	uri := os.Getenv("GOLD_JOURNAL_URI")
+	if uri == "" {
+		t.Skip("GOLD_JOURNAL_URI not set")
+	}
+	db, err := pgxpool.New(context.Background(), dbURI(uri))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+func TestSignalColsShape(t *testing.T) {
+	db := journalDB(t)
+	var raw []byte
+	err := db.QueryRow(context.Background(), "select row_to_json(x) from (select "+signalCols+" from signals s where s.source = 'bot-v4' order by s.id desc limit 1) x").Scan(&raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	json.Unmarshal(raw, &m)
+	for _, k := range []string{"bias", "review"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("missing %s in %s", k, raw)
+		}
+	}
+}

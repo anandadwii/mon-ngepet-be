@@ -188,7 +188,11 @@ const signalCols = `s.id, s.created_at, s.source, s.mode,
 	case when s.source = 'bot-v4' then coalesce((select json_agg(json_build_object('k', (h->>'k')::int, 'at', to_timestamp((h->>'at')::float8)) order by (h->>'k')::int)
 		from jsonb_array_elements(coalesce(s.tp_hits, '[]')) h), '[]')
 	else case when s.tp1_at is null then '[]'::json else json_build_array(json_build_object('k', 1, 'at', s.tp1_at)) end end as tp_hits,
-	s.shadow_reason, s.notes`
+	s.shadow_reason, s.notes,
+	case when s.source = 'bot-v4' then s.bias end as bias,
+	(select json_build_object('verdict', r.verdict, 'note', r.note, 'reviewed_by', r.reviewed_by,
+		'reviewer_name', u.display_name, 'reviewed_at', r.reviewed_at)
+		from web.signal_review r left join web.users u on u.telegram_id = r.reviewed_by where r.signal_id = s.id) as review`
 
 func (a *app) handleSignals(w http.ResponseWriter, r *http.Request, _ *user) {
 	q := r.URL.Query()
