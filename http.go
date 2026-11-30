@@ -72,7 +72,11 @@ func fail(w http.ResponseWriter, err error) {
 
 // sameOrigin is the CSRF check for mutating requests (spec §6.4).
 func (a *app) sameOrigin(r *http.Request) bool {
-	return r.Method == http.MethodGet || r.Method == http.MethodHead || r.Header.Get("Origin") == a.publicURL
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Header.Get("Origin") == a.publicURL {
+		return true
+	}
+	log.Printf("bad origin on %s %s: got %q, WEB_PUBLIC_URL is %q", r.Method, r.URL.Path, r.Header.Get("Origin"), a.publicURL)
+	return false
 }
 
 func (a *app) authed(min int, f func(http.ResponseWriter, *http.Request, *user)) http.Handler {

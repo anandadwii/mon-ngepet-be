@@ -59,7 +59,7 @@ func main() {
 	a := &app{
 		db:        db,
 		botToken:  must("TELEGRAM_BOT_TOKEN"),
-		publicURL: strings.TrimRight(must("WEB_PUBLIC_URL"), "/"),
+		publicURL: originURL(must("WEB_PUBLIC_URL")),
 		minSample: minSample,
 		login:     newRateLimiter(10),
 	}
@@ -76,6 +76,12 @@ func main() {
 	// No WriteTimeout: /market/stream is a long-lived SSE response.
 	srv := &http.Server{Addr: addr, Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
 	log.Fatal(srv.ListenAndServe())
+}
+
+// originURL normalises WEB_PUBLIC_URL to the exact form browsers send in Origin: no stray
+// whitespace or \r (a .env edited on Windows), no quotes, no trailing slash.
+func originURL(s string) string {
+	return strings.TrimRight(strings.Trim(strings.TrimSpace(s), `"'`), "/")
 }
 
 // dbURI percent-encodes a password containing a raw "@" (node-postgres accepts that, pgx doesn't):

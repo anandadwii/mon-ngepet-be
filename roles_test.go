@@ -64,3 +64,11 @@ func TestRoleMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestOriginURLNormalized(t *testing.T) {
+	for _, in := range []string{"https://web.example", "https://web.example/", " https://web.example\r", `"https://web.example"`} {
+		if got := originURL(in); got != "https://web.example" {
+			t.Errorf("%q -> %q", in, got)
+		}
+	}
+}
