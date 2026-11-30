@@ -1,11 +1,11 @@
-# web-api on the bots' Docker host. Nginx Proxy Manager routes https://<WEB_HOST>/api/ here.
+# mon-ngepet-api on the bots' Docker host. Nginx Proxy Manager routes https://<WEB_HOST>/api/ here.
 #   docker compose up -d --build
 name: mon-ngepet-be
 
 services:
-  web-api:
+  mon-ngepet-api:
     build: .
-    container_name: web-api # NPM forwards to this hostname on npm-loop
+    container_name: mon-ngepet-api # NPM forwards to this hostname on npm-loop
     restart: unless-stopped
     env_file: .env
     environment:

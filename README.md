@@ -38,6 +38,6 @@ requests; an `https://` URL also makes the `sid` cookie `Secure`.
 
 ## Container
 
-`docker compose up -d --build` builds the image and runs `web-api` on the external `npm-loop`
+`docker compose up -d --build` builds the image and runs `mon-ngepet-api` on the external `npm-loop`
 network with the bot v4 volume mounted read-only at `/bot-var`. Full deployment steps (DB role,
 bot v4, FE, Nginx Proxy Manager, BotFather, smoke test): `../docs/deployment.md`.
