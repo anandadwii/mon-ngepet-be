@@ -155,6 +155,14 @@ func TestValidateArgs(t *testing.T) {
 			t.Errorf("%s %s: accepted", typ, a)
 		}
 	}
+	if err := validateArgs("set_muted", parse(`{"mode":"safe","muted":true}`)); err != nil {
+		t.Errorf("set_muted ok: %v", err)
+	}
+	for _, a := range []string{`{"mode":"safe"}`, `{"mode":"x","muted":true}`, `{"mode":"safe","muted":"yes"}`} {
+		if err := validateArgs("set_muted", parse(a)); err == nil {
+			t.Errorf("set_muted %s: accepted", a)
+		}
+	}
 }
 
 func TestDBURI(t *testing.T) {

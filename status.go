@@ -58,7 +58,7 @@ func (a *app) handleStatus(w http.ResponseWriter, r *http.Request, _ *user) {
 	}
 	var settings, v3 json.RawMessage
 	err = a.db.QueryRow(ctx, `select
-		(select row_to_json(x) from (select paused, forward_mode, updated_at, updated_by from bot_settings where bot = 'v4') x),
+		(select row_to_json(x) from (select paused, forward_mode, muted_modes, updated_at, updated_by from bot_settings where bot = 'v4') x),
 		(select json_build_object('safe', max(created_at) filter (where mode = 'safe'),
 			'moderate', max(created_at) filter (where mode = 'moderate'),
 			'aggressive', max(created_at) filter (where mode = 'aggressive'))

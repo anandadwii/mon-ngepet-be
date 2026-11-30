@@ -11,7 +11,7 @@ import (
 // commandRoles is the minimum role per command type (spec §6.4).
 var commandRoles = map[string]int{
 	"pause": roleOperator, "resume": roleOperator, "cancel": roleOperator, "propose": roleOperator,
-	"set_forward_mode": roleOwner, "activate": roleOwner, "reject": roleOwner,
+	"set_forward_mode": roleOwner, "set_muted": roleOwner, "activate": roleOwner, "reject": roleOwner,
 }
 
 // validateArgs is shape-only validation (types, required fields, no extras). Domain validation
@@ -19,7 +19,7 @@ var commandRoles = map[string]int{
 func validateArgs(typ string, args map[string]json.RawMessage) error {
 	invalid := func(msg string) error { return &errResp{422, "invalid_args", typ + ": " + msg} }
 	want := map[string][]string{
-		"pause": {}, "resume": {}, "cancel": {"signal_id"}, "set_forward_mode": {"mode"},
+		"pause": {}, "resume": {}, "cancel": {"signal_id"}, "set_forward_mode": {"mode"}, "set_muted": {"mode", "muted"},
 		"propose": {"mode", "path", "value", "rationale"}, "activate": {"config_id"}, "reject": {"config_id"},
 	}[typ]
 	if len(args) != len(want) {
@@ -47,9 +47,15 @@ func validateArgs(typ string, args map[string]json.RawMessage) error {
 		if !isInt("config_id") {
 			return invalid("config_id must be a positive integer")
 		}
-	case "set_forward_mode", "propose":
+	case "set_forward_mode", "propose", "set_muted":
 		if m, ok := str("mode"); !ok || !oneOf(m, modes...) {
 			return invalid("mode must be safe, moderate or aggressive")
+		}
+	}
+	if typ == "set_muted" {
+		var b bool
+		if json.Unmarshal(args["muted"], &b) != nil {
+			return invalid("muted must be true or false")
 		}
 	}
 	if typ == "propose" {

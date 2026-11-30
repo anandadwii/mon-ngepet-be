@@ -137,13 +137,14 @@ paths:
                       paused: false
                       forward_mode: moderate
                       modes:
-                        safe: { config_id: 31, draining: [], live: 0, paused: false }
-                        moderate: { config_id: 32, draining: [28], live: 1, paused: false }
-                        aggressive: { config_id: 33, draining: [], live: 2, paused: false }
+                        safe: { config_id: 31, draining: [], live: 0, paused: false, muted: false, bias: { D1: up, H4: up, H1: dn, M30: dn }, bias_at: '2026-11-27T07:15:00Z' }
+                        moderate: { config_id: 32, draining: [28], live: 1, paused: false, muted: false, bias: { D1: up, H4: up, H1: dn, M30: dn }, bias_at: '2026-11-27T07:15:00Z' }
+                        aggressive: { config_id: 33, draining: [], live: 2, paused: false, muted: true, bias: { D1: up, H4: up, H1: dn, M30: dn }, bias_at: '2026-11-27T07:15:00Z' }
                       last_error: null
                   settings:
                     paused: false
                     forward_mode: moderate
+                    muted_modes: [aggressive]
                     updated_at: '2026-11-25T03:00:00Z'
                     updated_by: 'web:123456789'
                 v3:
@@ -557,7 +558,7 @@ paths:
         `expired`. Poll `GET /commands/{id}` (2 s) until `done | failed | expired`.
 
         Minimum role per type: `pause`, `resume`, `cancel`, `propose` → operator;
-        `set_forward_mode`, `activate`, `reject` → owner.
+        `set_forward_mode`, `set_muted`, `activate`, `reject` → owner.
         Arg validation here is shape only (types, required fields). Domain validation
         (bounds, locked keys, signal liveness, config status) is done by the bot and arrives as
         `status=failed` with the bot's message.
@@ -1108,12 +1109,39 @@ components:
           description: Old config ids still finishing their live signals after an activation.
         live: { type: integer, description: 'Live issued signals (active + draining units).' }
         paused: { type: boolean }
+        muted:
+          type: boolean
+          description: 'Mode is muted: no new signals in its Telegram topic. Engine and journal keep running. Absent from bots before 2026-11-30.'
+        bias:
+          oneOf:
+            - { $ref: '#/components/schemas/Bias' }
+            - { type: 'null' }
+          description: 'Bias from the last successful tick. Absent from bots before 2026-11-30; null before the first tick.'
+        bias_at:
+          type: [string, 'null']
+          format: date-time
+          description: 'When `bias` was computed. The heartbeat is written even when ticks abort (feed down), so judge bias freshness by this, not by heartbeat age.'
+    Bias:
+      type: object
+      description: 'Market structure bias per timeframe from the last BOS/CHoCH; null = no structure.'
+      required: [D1, H4, H1, M30]
+      properties:
+        D1: { type: [string, 'null'], enum: [up, dn, null] }
+        H4: { type: [string, 'null'], enum: [up, dn, null] }
+        H1: { type: [string, 'null'], enum: [up, dn, null] }
+        M30: { type: [string, 'null'], enum: [up, dn, null] }
     BotSettings:
       type: object
-      required: [paused, forward_mode, updated_at, updated_by]
+      required: [paused, forward_mode, muted_modes, updated_at, updated_by]
       properties:
         paused: { type: boolean }
-        forward_mode: { $ref: '#/components/schemas/Mode' }
+        forward_mode:
+          allOf: [{ $ref: '#/components/schemas/Mode' }]
+          description: 'Deprecated since 2026-11-30: routes nothing (every mode has its own topic). Use muted_modes.'
+        muted_modes:
+          type: array
+          items: { $ref: '#/components/schemas/Mode' }
+          description: Modes whose new signals stay off Telegram.
         updated_at: { type: string, format: date-time }
         updated_by:
           type: [string, 'null']
@@ -1522,7 +1550,7 @@ components:
     # ------------------------------------------------------------ commands
     CommandType:
       type: string
-      enum: [pause, resume, cancel, set_forward_mode, propose, activate, reject]
+      enum: [pause, resume, cancel, set_forward_mode, set_muted, propose, activate, reject]
     CommandStatus:
       type: string
       enum: [queued, done, failed, expired]
@@ -1541,6 +1569,13 @@ components:
       additionalProperties: false
       properties:
         mode: { $ref: '#/components/schemas/Mode' }
+    MutedArgs:
+      type: object
+      required: [mode, muted]
+      additionalProperties: false
+      properties:
+        mode: { $ref: '#/components/schemas/Mode' }
+        muted: { type: boolean }
     ProposeArgs:
       type: object
       required: [mode, path, value, rationale]
@@ -1562,6 +1597,7 @@ components:
         - $ref: '#/components/schemas/ResumeRequest'
         - $ref: '#/components/schemas/CancelRequest'
         - $ref: '#/components/schemas/ForwardModeRequest'
+        - $ref: '#/components/schemas/MutedRequest'
         - $ref: '#/components/schemas/ProposeRequest'
         - $ref: '#/components/schemas/ActivateRequest'
         - $ref: '#/components/schemas/RejectRequest'
@@ -1572,6 +1608,7 @@ components:
           resume: '#/components/schemas/ResumeRequest'
           cancel: '#/components/schemas/CancelRequest'
           set_forward_mode: '#/components/schemas/ForwardModeRequest'
+          set_muted: '#/components/schemas/MutedRequest'
           propose: '#/components/schemas/ProposeRequest'
           activate: '#/components/schemas/ActivateRequest'
           reject: '#/components/schemas/RejectRequest'
@@ -1599,6 +1636,12 @@ components:
       properties:
         type: { type: string, const: set_forward_mode }
         args: { $ref: '#/components/schemas/ForwardModeArgs' }
+    MutedRequest:
+      type: object
+      required: [type, args]
+      properties:
+        type: { type: string, const: set_muted }
+        args: { $ref: '#/components/schemas/MutedArgs' }
     ProposeRequest:
       type: object
       required: [type, args]
@@ -1621,7 +1664,8 @@ components:
       type: object
       description: |
         `message` is the bot's own text (Indonesian), shown verbatim. Type-specific extras:
-        - `set_forward_mode`: `forward_mode`
+        - `set_forward_mode`: `forward_mode` (deprecated: no effect)
+        - `set_muted`: `mode`, `muted`
         - `cancel`: `signal_id`, `action` (`cancelled` | `closed`), and when closed `exit_price`, `r_net`, `outcome`
         - `propose`: `config_id`, `parent_id`, `replaced_id` (nullable), `diff` (string[])
         - `activate`: `mode`, `config_id`, `old_id`, `diff` (string[])

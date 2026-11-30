@@ -34,6 +34,8 @@ func TestRoleMatrix(t *testing.T) {
 		{"operator", "POST", "/api/v1/commands", `{"type":"activate","args":{"config_id":1}}`, false, 403, "forbidden"},
 		{"operator", "POST", "/api/v1/commands", `{"type":"reject","args":{"config_id":1}}`, false, 403, "forbidden"},
 		{"owner", "POST", "/api/v1/commands", `{"type":"activate","args":{}}`, false, 422, "invalid_args"},
+		{"operator", "POST", "/api/v1/commands", `{"type":"set_muted","args":{"mode":"safe","muted":true}}`, false, 403, "forbidden"},
+		{"owner", "POST", "/api/v1/commands", `{"type":"set_muted","args":{}}`, false, 422, "invalid_args"},
 		{"owner", "POST", "/api/v1/commands", `{"type":"pause","args":{}}`, true, 403, "bad_origin"},
 		// team and audit: owner only
 		{"operator", "GET", "/api/v1/users", "", false, 403, "forbidden"},
