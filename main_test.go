@@ -112,6 +112,31 @@ func TestSignalFilterReviewBias(t *testing.T) {
 	}
 }
 
+func TestSummaryParams(t *testing.T) {
+	for q, want := range map[string]string{
+		"source=bot-v4&group_by=mode": "",
+		"source=bot-v4&group_by=day":  "missing_scope",
+		"source=bot-v4":               "missing_scope",
+		"source=bot-v4&group_by=hour": "invalid_param",
+	} {
+		v, _ := url.ParseQuery(q)
+		_, _, err := summaryParams(v)
+		code := ""
+		if e, ok := err.(*errResp); ok {
+			code = e.code
+		} else if err != nil {
+			code = err.Error()
+		}
+		if code != want {
+			t.Errorf("%q: got %q, want %q", q, code, want)
+		}
+	}
+	v, _ := url.ParseQuery("source=bot-v4&mode=safe")
+	if s, g, err := summaryParams(v); err != nil || g != "day" || *s.Mode != "safe" {
+		t.Errorf("default: %v %s %v", s, g, err)
+	}
+}
+
 func TestDiffJSON(t *testing.T) {
 	d := diffJSON([]byte(`{"a":{"b":1,"c":[1,2]},"x":true,"gone":1}`), []byte(`{"a":{"b":2,"c":[1,2]},"x":true,"new":{"k":"v"}}`))
 	got, _ := json.Marshal(d)
@@ -305,6 +330,16 @@ func TestMetricsMatchView(t *testing.T) {
 		}
 		if w.resolved > 0 && math.Abs(*got.Expectancy-w.total/float64(w.resolved)) > 0.001 {
 			t.Errorf("%s expectancy %v", mode, *got.Expectancy)
+		}
+		var reviewed int
+		db.QueryRow(ctx, `select count(*) from web.signal_review r join signals s on s.id = r.signal_id
+			where s.source = 'bot-v4' and s.mode = $1 and not coalesce(s.shadow, false)`, mode).Scan(&reviewed)
+		var rv struct {
+			Review *struct{ Reviewed int }
+		}
+		json.Unmarshal(raw, &rv)
+		if rv.Review == nil || rv.Review.Reviewed != reviewed {
+			t.Errorf("%s review: got %s, want reviewed=%d", mode, raw, reviewed)
 		}
 	}
 }

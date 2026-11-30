@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -56,8 +57,20 @@ func aggs(v4 bool) string {
 	}
 	if v4 {
 		parts = append(parts, "coalesce(sum(s.r_net_v3), 0) as total_r_v3")
+		rev := func(verdict, extra string) string {
+			c := "exists (select 1 from web.signal_review r where r.signal_id = s.id" + verdict + ")"
+			return "count(*) filter (where " + c + extra + ")"
+		}
+		won := " and s.status = 'closed' and s.r_net > 0" // the `wins` definition
+		parts = append(parts,
+			rev("", "")+" as reviewed",
+			rev(" and r.verdict = 'valid'", "")+" as valid",
+			rev(" and r.verdict = 'invalid'", "")+" as invalid",
+			rev(" and r.verdict = 'valid'", won)+" as valid_won",
+			rev(" and r.verdict = 'invalid'", won)+" as invalid_won")
 	} else {
-		parts = append(parts, "null::numeric as total_r_v3")
+		parts = append(parts, "null::numeric as total_r_v3",
+			"null::int as reviewed", "null::int as valid", "null::int as invalid", "null::int as valid_won", "null::int as invalid_won")
 	}
 	for _, o := range outcomeConds[v4] {
 		parts = append(parts, fmt.Sprintf("count(*) filter (where %s) as o_%s", o[1], o[0]))
@@ -76,19 +89,30 @@ func metricsJSON(v4 bool, minSample int) string {
 		'win_rate', round(a.wins::numeric / nullif(a.closed, 0), 3), 'total_r', round(a.total_r, 3),
 		'expectancy_r', round(a.total_r / nullif(a.resolved, 0), 3), 'total_r_v3rule', round(a.total_r_v3, 3),
 		'pips', round(a.pips, 1), 'avg_mfe_pips', round(a.mfe, 1), 'avg_mae_pips', round(a.mae, 1),
-		'low_sample', a.n < %d, 'outcomes', json_build_object(%s))`, minSample, strings.Join(outs, ", "))
+		'low_sample', a.n < %d, 'outcomes', json_build_object(%s),
+		'review', case when a.reviewed is null then null else json_build_object('reviewed', a.reviewed, 'valid', a.valid,
+			'invalid', a.invalid, 'valid_won', a.valid_won, 'invalid_won', a.invalid_won) end)`, minSample, strings.Join(outs, ", "))
+}
+
+// summaryParams: only group_by=mode may omit the mode (it compares modes side by side).
+func summaryParams(q url.Values) (scope, string, error) {
+	groupBy := q.Get("group_by")
+	if groupBy == "" {
+		groupBy = "day"
+	}
+	if !oneOf(groupBy, "day", "week", "config", "mode") {
+		return scope{}, groupBy, bad("invalid_param", "group_by must be day, week, config or mode")
+	}
+	s, err := parseScope(q, groupBy != "mode")
+	return s, groupBy, err
 }
 
 func (a *app) handleSummary(w http.ResponseWriter, r *http.Request, _ *user) {
 	q := r.URL.Query()
-	s, err := parseScope(q, true)
+	s, groupBy, err := summaryParams(q)
 	if err != nil {
 		fail(w, err)
 		return
-	}
-	groupBy := q.Get("group_by")
-	if groupBy == "" {
-		groupBy = "day"
 	}
 	var key, start, cfg, order string
 	switch groupBy {
@@ -98,9 +122,8 @@ func (a *app) handleSummary(w http.ResponseWriter, r *http.Request, _ *user) {
 		key, start, cfg, order = `to_char(`+wibDate+`::date, 'IYYY-"W"IW')`, "to_char(date_trunc('week', "+wibDate+")::date, 'YYYY-MM-DD')", "null::int", "a.start desc"
 	case "config":
 		key, start, cfg, order = s.cfgCol()+"::text", "null::text", s.cfgCol(), "a.cfg desc nulls last"
-	default:
-		fail(w, bad("invalid_param", "group_by must be day, week or config"))
-		return
+	case "mode":
+		key, start, cfg, order = "s.mode", "null::text", "null::int", "array_position(array['safe','moderate','aggressive'], a.key)"
 	}
 	f := s.filter()
 	m := metricsJSON(s.v4(), a.minSample)
@@ -113,6 +136,9 @@ func (a *app) handleSummary(w http.ResponseWriter, r *http.Request, _ *user) {
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	if groupBy == "mode" && s.Mode == nil {
+		totals = json.RawMessage("null") // never sum across modes
 	}
 	writeJSON(w, 200, map[string]any{"scope": s, "min_sample": a.minSample, "group_by": groupBy, "rows": rows, "totals": totals})
 }

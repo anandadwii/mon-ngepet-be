@@ -332,10 +332,12 @@ paths:
     get:
       tags: [performance]
       operationId: getPerformanceSummary
-      summary: Daily / weekly / per-config summary for one source × mode
+      summary: Daily / weekly / per-config summary for one source × mode, or modes side by side
       description: |
         `group_by=day|week` rows are newest first; `group_by=config` rows are ordered by
         `config_id desc`. `totals` covers the whole scope (one source × one mode), never more.
+        `group_by=mode` is the only grouping that may omit `mode`: one row per mode (key = mode,
+        ordered safe, moderate, aggressive) and `totals` = null, since modes are never summed.
       x-min-role: viewer
       parameters:
         - $ref: '#/components/parameters/Source'
@@ -347,7 +349,7 @@ paths:
         - $ref: '#/components/parameters/To'
         - name: group_by
           in: query
-          schema: { type: string, enum: [day, week, config], default: day }
+          schema: { type: string, enum: [day, week, config, mode], default: day }
       responses:
         '200':
           description: OK
@@ -1385,6 +1387,7 @@ components:
         - avg_mae_pips
         - low_sample
         - outcomes
+        - review
       properties:
         n: { type: integer }
         filled: { type: integer }
@@ -1403,6 +1406,11 @@ components:
         avg_mae_pips: { type: [number, 'null'] }
         low_sample: { type: boolean }
         outcomes: { $ref: '#/components/schemas/OutcomeCounts' }
+        review:
+          description: 'v4 only (null for v3). Manual verdicts in this scope; `*_won` = reviewed and closed with r_net > 0 (the `wins` rule).'
+          oneOf:
+            - { $ref: '#/components/schemas/ReviewCounts' }
+            - { type: 'null' }
     OutcomeCounts:
       type: object
       description: |
@@ -1434,17 +1442,30 @@ components:
         start: { type: [string, 'null'], format: date, description: 'First WIB day of the period; null for group_by=config.' }
         config_id: { type: [integer, 'null'], description: Set for group_by=config. }
         metrics: { $ref: '#/components/schemas/Metrics' }
+    ReviewCounts:
+      type: object
+      required: [reviewed, valid, invalid, valid_won, invalid_won]
+      properties:
+        reviewed: { type: integer }
+        valid: { type: integer }
+        invalid: { type: integer }
+        valid_won: { type: integer }
+        invalid_won: { type: integer }
     PerformanceSummary:
       type: object
       required: [scope, min_sample, group_by, rows, totals]
       properties:
         scope: { $ref: '#/components/schemas/Scope' }
         min_sample: { type: integer }
-        group_by: { type: string, enum: [day, week, config] }
+        group_by: { type: string, enum: [day, week, config, mode] }
         rows:
           type: array
           items: { $ref: '#/components/schemas/SummaryRow' }
-        totals: { $ref: '#/components/schemas/Metrics' }
+        totals:
+          description: Null for `group_by=mode` without a mode.
+          oneOf:
+            - { $ref: '#/components/schemas/Metrics' }
+            - { type: 'null' }
     EquityPoint:
       type: object
       required: [t, signal_id, r, cum_r, drawdown]
