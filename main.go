@@ -105,25 +105,33 @@ func dbURI(u string) string {
 	return u[:i+3] + url.UserPassword(user, pass).String() + rest[at:]
 }
 
+// requiredTables maps each table the API reads to the trading-analysis migration that creates it.
+// web.signal_review stands in for the whole 2026-11-30 migration (signals.bias, bot_settings.muted_modes).
+var requiredTables = map[string]string{
+	"public.signals": "2026-11-27-web.sql", "public.bot_config": "2026-11-27-web.sql", "public.bot_config_v4": "2026-11-27-web.sql",
+	"public.bot_command": "2026-11-27-web.sql", "public.bot_heartbeat": "2026-11-27-web.sql", "public.bot_settings": "2026-11-27-web.sql",
+	"web.users": "2026-11-27-web.sql", "web.sessions": "2026-11-27-web.sql", "web.audit_log": "2026-11-27-web.sql",
+	"web.signal_review": "2026-11-30-v4-mode-topics.sql",
+}
+
 // The BE never runs DDL (migrations live in trading-analysis); it refuses to start without them.
 func checkTables(ctx context.Context, db *pgxpool.Pool) error {
-	for _, t := range []string{"public.signals", "public.bot_config", "public.bot_config_v4", "public.bot_command",
-		"public.bot_heartbeat", "public.bot_settings", "web.users", "web.sessions", "web.audit_log"} {
+	for t, mig := range requiredTables {
 		var ok bool
 		if err := db.QueryRow(ctx, "select to_regclass($1) is not null", t).Scan(&ok); err != nil {
 			return err
 		}
 		if !ok {
-			return &missingTable{t}
+			return &missingTable{t, mig}
 		}
 	}
 	return nil
 }
 
-type missingTable struct{ name string }
+type missingTable struct{ name, migration string }
 
 func (m *missingTable) Error() string {
-	return "table " + m.name + " missing: apply trading-analysis db/migrations/2026-11-27-web.sql"
+	return "table " + m.name + " missing: apply trading-analysis db/migrations/" + m.migration
 }
 
 func bootstrapOwner(ctx context.Context, db *pgxpool.Pool, id string) error {

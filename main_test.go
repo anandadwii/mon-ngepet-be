@@ -412,3 +412,12 @@ func TestReviewUpsert(t *testing.T) {
 		}
 	}
 }
+
+func TestRequiredTablesNameTheirMigration(t *testing.T) {
+	if requiredTables["web.signal_review"] != "2026-11-30-v4-mode-topics.sql" {
+		t.Fatalf("web.signal_review must be checked at startup: %v", requiredTables)
+	}
+	if e := (&missingTable{"web.signal_review", "2026-11-30-v4-mode-topics.sql"}).Error(); !strings.Contains(e, "2026-11-30-v4-mode-topics.sql") {
+		t.Fatal(e)
+	}
+}
