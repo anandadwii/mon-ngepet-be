@@ -111,7 +111,7 @@ var requiredTables = map[string]string{
 	"public.signals": "2026-11-27-web.sql", "public.bot_config": "2026-11-27-web.sql", "public.bot_config_v4": "2026-11-27-web.sql",
 	"public.bot_command": "2026-11-27-web.sql", "public.bot_heartbeat": "2026-11-27-web.sql", "public.bot_settings": "2026-11-27-web.sql",
 	"web.users": "2026-11-27-web.sql", "web.sessions": "2026-11-27-web.sql", "web.audit_log": "2026-11-27-web.sql",
-	"web.signal_review": "2026-11-30-v4-mode-topics.sql",
+	"web.signal_review": "2026-11-30-v4-mode-topics.sql", "web.chart_drawings": "2026-12-01-chart-drawings.sql",
 }
 
 // The BE never runs DDL (migrations live in trading-analysis); it refuses to start without them.
