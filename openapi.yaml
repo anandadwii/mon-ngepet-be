@@ -1987,7 +1987,7 @@ components:
         display_name: { type: [string, 'null'], description: Joined from web.users when known. }
         action:
           type: string
-          enum: [login, login_denied, logout, command, user_add, user_update, export]
+          enum: [login, login_denied, logout, command, user_add, user_update, export, drawing]
         target: { type: [string, 'null'], example: 'bot_command:42' }
         payload:
           type: [object, 'null']
