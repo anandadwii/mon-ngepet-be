@@ -44,6 +44,14 @@ func TestRoleMatrix(t *testing.T) {
 		{"operator", "PUT", "/api/v1/signals/5/review", `{"verdict":"valid","note":"` + strings.Repeat("é", 501) + `"}`, false, 422, "invalid_args"},
 		{"operator", "PUT", "/api/v1/signals/5/review", `{"verdict":"valid","x":1}`, false, 422, "invalid_args"},
 		{"operator", "PUT", "/api/v1/signals/abc/review", `{"verdict":"valid"}`, false, 404, "not_found"},
+		// chart drawings: operator writes, validation before any DB call
+		{"viewer", "PUT", "/api/v1/chart/drawings/d1", `{"data":{}}`, false, 403, "forbidden"},
+		{"viewer", "DELETE", "/api/v1/chart/drawings/d1", "", false, 403, "forbidden"},
+		{"operator", "PUT", "/api/v1/chart/drawings/d1", `{"data":[1]}`, false, 422, "invalid_args"},
+		{"operator", "PUT", "/api/v1/chart/drawings/d1", `{"data":"x"}`, false, 422, "invalid_args"},
+		{"operator", "PUT", "/api/v1/chart/drawings/d1", `{}`, false, 422, "invalid_args"},
+		{"operator", "PUT", "/api/v1/chart/drawings/" + strings.Repeat("a", 65), `{"data":{}}`, false, 422, "invalid_args"},
+		{"operator", "PUT", "/api/v1/chart/drawings/d1", `{"data":{"s":"` + strings.Repeat("a", 32768) + `"}}`, false, 422, "invalid_args"},
 		// team and audit: owner only
 		{"operator", "GET", "/api/v1/users", "", false, 403, "forbidden"},
 		{"operator", "POST", "/api/v1/users", `{}`, false, 403, "forbidden"},

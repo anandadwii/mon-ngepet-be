@@ -9,6 +9,8 @@ Go API for the mon-ngepet web dashboard (monitoring and control for the SMC aler
   `contract-v2` (2026-11-30): per-mode mute (`set_muted`, `muted_modes`), bias in the heartbeat and on
   signals, manual review (`PUT/DELETE /signals/{id}/review`, `review`/`d1_bias` filters, review metrics),
   `group_by=mode`. Needs trading-analysis migration `2026-11-30-v4-mode-topics.sql`.
+  `contract-v3` (2026-12-01): team-shared chart drawings (`GET /chart/drawings`, `PUT`/`DELETE /chart/drawings/{id}`).
+  Needs trading-analysis migration `2026-12-01-chart-drawings.sql`.
 - This repo never runs DDL. All migrations live in `trading-analysis/db/migrations/`
   (`2026-11-27-web.sql` for the web tables). The API refuses to start if they are missing.
 

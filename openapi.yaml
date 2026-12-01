@@ -35,6 +35,7 @@ tags:
   - name: configs
   - name: commands
   - name: market
+  - name: chart
   - name: team
 
 paths:
@@ -326,6 +327,70 @@ paths:
               schema: { type: string }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  # ----------------------------------------------------------------- chart
+  /chart/drawings:
+    get:
+      tags: [chart]
+      operationId: listChartDrawings
+      summary: Team-shared chart drawings (one shared layer for XAUUSD, every timeframe)
+      x-min-role: viewer
+      responses:
+        '200':
+          description: OK, ordered by created_at
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ChartDrawing' } }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /chart/drawings/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Vela's drawing id, minted by the client.
+        schema: { type: string, minLength: 1, maxLength: 64 }
+    put:
+      tags: [chart]
+      operationId: putChartDrawing
+      summary: Create or replace one drawing
+      description: |
+        Upsert. A create sets created_by and updated_by; a replace sets updated_by and updated_at.
+        At most 500 drawings and 32 KB of `data` each. Creates are audited (`action=drawing`).
+      x-min-role: operator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              additionalProperties: false
+              properties:
+                data: { type: object, additionalProperties: true, description: 'One record of Vela chart.drawings.all(); opaque to the API.' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChartDrawing' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/InvalidArgs' }
+    delete:
+      tags: [chart]
+      operationId: deleteChartDrawing
+      summary: Delete one drawing (idempotent; audited when a row went)
+      x-min-role: operator
+      responses:
+        '204': { description: Deleted (or there was none) }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/InvalidArgs' }
 
   # ----------------------------------------------------------- performance
   /performance/summary:
@@ -1297,6 +1362,18 @@ components:
           oneOf:
             - { $ref: '#/components/schemas/Review' }
             - { type: 'null' }
+    ChartDrawing:
+      type: object
+      required: [id, data, created_by, created_by_name, created_at, updated_by, updated_by_name, updated_at]
+      properties:
+        id: { type: string }
+        data: { type: object, additionalProperties: true }
+        created_by: { type: integer, format: int64, description: web.users.telegram_id }
+        created_by_name: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+        updated_by: { type: integer, format: int64 }
+        updated_by_name: { type: [string, 'null'] }
+        updated_at: { type: string, format: date-time }
     Review:
       type: object
       required: [verdict, note, reviewed_by, reviewer_name, reviewed_at]
