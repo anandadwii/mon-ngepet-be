@@ -36,6 +36,7 @@ tags:
   - name: commands
   - name: market
   - name: chart
+  - name: news
   - name: team
 
 paths:
@@ -391,6 +392,50 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/InvalidArgs' }
+
+  # ------------------------------------------------------------------ news
+  /news/calendar:
+    get:
+      tags: [news]
+      operationId: getNewsCalendar
+      summary: High-impact US releases, today 00:00 WIB through +7 days, plus release briefs in that window
+      description: |
+        Events come from biquote's calendar (cached 60 s; a stale cache of the same window is served
+        when biquote fails). With no events to serve, `events` is empty and `calendar_error` is set;
+        `briefs` is always returned. Attach a brief to the events whose `time` equals its `release_at`.
+      x-min-role: viewer
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [from, to, events, briefs, calendar_error]
+                properties:
+                  from: { type: string, format: date-time }
+                  to: { type: string, format: date-time }
+                  events: { type: array, items: { $ref: '#/components/schemas/CalendarEvent' } }
+                  briefs: { type: array, items: { $ref: '#/components/schemas/BriefSummary' } }
+                  calendar_error: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /news/briefs/{id}:
+    get:
+      tags: [news]
+      operationId: getNewsBrief
+      summary: One release brief with its post-mortem
+      x-min-role: viewer
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Brief' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   # ----------------------------------------------------------- performance
   /performance/summary:
@@ -1362,6 +1407,71 @@ components:
           oneOf:
             - { $ref: '#/components/schemas/Review' }
             - { type: 'null' }
+    CalendarEvent:
+      type: object
+      required: [id, time, name, unit, actual, consensus, previous]
+      properties:
+        id: { type: string, description: biquote event id }
+        time: { type: string, format: date-time }
+        name: { type: string }
+        unit: { type: [string, 'null'], description: 'percent | none | barrel | …' }
+        actual: { type: [number, 'null'] }
+        consensus: { type: [number, 'null'], description: "biquote's forecast" }
+        previous: { type: [number, 'null'] }
+    BriefSummary:
+      type: object
+      required: [id, kind, release_at, verdict, path, confidence, tradeability, grade]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { type: string, description: 'skill name: cpi | ppi | nfp | fomc | …' }
+        release_at: { type: string, format: date-time, description: 'FOMC: the statement time, not the press conference' }
+        verdict: { type: string, enum: [BUY, SELL, NO-TRADE] }
+        path: { type: string, enum: [A, B, C], description: NO-TRADE is exactly Path C }
+        confidence: { type: [integer, 'null'], minimum: 0, maximum: 10, description: price-bias confidence }
+        tradeability: { type: [integer, 'null'], minimum: 0, maximum: 10, description: CPI §5 score }
+        grade:
+          type: [string, 'null']
+          enum: [hit, miss, pass-ok, pass-missed, null]
+          description: 'hit | miss for BUY/SELL; pass-ok | pass-missed for NO-TRADE'
+    Lean:
+      type: object
+      description: One scored series from analysis/fundamentals.js; surprise and hit arrive with the post-mortem.
+      required: [label, sum, anchors, confidence]
+      properties:
+        label: { type: string, description: 'strong+ | leaning+ | neutral | leaning− | strong−' }
+        sum: { type: number }
+        anchors: { type: string, description: 'AGREE+ | AGREE− | SPLIT | INSUFFICIENT' }
+        confidence: { type: integer }
+        surprise: { type: [number, string, 'null'] }
+        hit: { type: [boolean, 'null'] }
+    Reaction:
+      type: object
+      description: XAU move in $ from ref after the release, written by the post-mortem.
+      properties:
+        ref: { type: number }
+        m1: { type: [number, 'null'] }
+        m5: { type: [number, 'null'] }
+        m10: { type: [number, 'null'] }
+        m30: { type: [number, 'null'] }
+        m60: { type: [number, 'null'] }
+        reversed: { type: [boolean, 'null'] }
+        path_a: { type: [string, 'null'] }
+        path_b: { type: [string, 'null'] }
+    Brief:
+      allOf:
+        - { $ref: '#/components/schemas/BriefSummary' }
+        - type: object
+          required: [leans, brief_md, briefed_at, reaction, postmortem_md, graded_at]
+          properties:
+            leans: { type: object, additionalProperties: { $ref: '#/components/schemas/Lean' }, description: keyed by series id, e.g. nfp.payrolls }
+            brief_md: { type: string }
+            briefed_at: { type: string, format: date-time }
+            reaction:
+              oneOf:
+                - { $ref: '#/components/schemas/Reaction' }
+                - { type: 'null' }
+            postmortem_md: { type: [string, 'null'] }
+            graded_at: { type: [string, 'null'], format: date-time }
     ChartDrawing:
       type: object
       required: [id, data, created_by, created_by_name, created_at, updated_by, updated_by_name, updated_at]

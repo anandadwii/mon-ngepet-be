@@ -21,6 +21,7 @@ type app struct {
 	publicURL string // WEB_PUBLIC_URL, also the only accepted Origin for mutations
 	minSample int
 	market    *market
+	news      *news
 	login     *rateLimiter
 	session   func(ctx context.Context, sid string) (*user, error) // nil = dbSession; tests stub it
 }
@@ -70,6 +71,7 @@ func main() {
 	}
 	a.market = newMarket(env("BIQUOTE_BASE", "https://biquote.io"), env("REC_DIR", "/bot-var/v4/rec"))
 	go a.market.run(ctx)
+	a.news = newNews(a.market.base)
 
 	addr := ":" + env("PORT", "8080")
 	log.Printf("listening on %s", addr)
@@ -112,6 +114,7 @@ var requiredTables = map[string]string{
 	"public.bot_command": "2026-11-27-web.sql", "public.bot_heartbeat": "2026-11-27-web.sql", "public.bot_settings": "2026-11-27-web.sql",
 	"web.users": "2026-11-27-web.sql", "web.sessions": "2026-11-27-web.sql", "web.audit_log": "2026-11-27-web.sql",
 	"web.signal_review": "2026-11-30-v4-mode-topics.sql", "web.chart_drawings": "2026-12-01-chart-drawings.sql",
+	"web.news_brief": "2026-12-05-news-brief.sql",
 }
 
 // The BE never runs DDL (migrations live in trading-analysis); it refuses to start without them.
@@ -171,6 +174,8 @@ func (a *app) routes() http.Handler {
 	h("GET /commands/{id}", v, a.handleCommand)
 	h("GET /market/bars", v, a.handleBars)
 	h("GET /market/stream", v, a.handleStream)
+	h("GET /news/calendar", v, a.handleNewsCalendar)
+	h("GET /news/briefs/{id}", v, a.handleNewsBrief)
 	h("GET /users", ow, a.handleUsers)
 	h("POST /users", ow, a.handleCreateUser)
 	h("PATCH /users/{telegram_id}", ow, a.handleUpdateUser)

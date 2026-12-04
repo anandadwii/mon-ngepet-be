@@ -421,3 +421,36 @@ func TestRequiredTablesNameTheirMigration(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestNewsCalendar(t *testing.T) {
+	from, to := calendarWindow(time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)) // 01:00 WIB on Dec 5
+	if from.Format(time.RFC3339) != "2026-12-04T17:00:00Z" || !to.Equal(from.AddDate(0, 0, 7)) {
+		t.Fatalf("window %s .. %s", from, to)
+	}
+	down := false
+	var gotQuery url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down {
+			w.WriteHeader(502)
+			return
+		}
+		gotQuery = r.URL.Query()
+		fmt.Fprint(w, `[{"id":"a:277494","time":"2026-12-10T13:30:00Z","name":"CPI m/m","unit":"percent","actual":null,"forecast":0.1,"previous":0.4}]`)
+	}))
+	defer srv.Close()
+	n := newNews(srv.URL)
+	ev, err := n.window(context.Background(), from, to)
+	if err != nil || len(ev) != 1 || *ev[0].Consensus != 0.1 || ev[0].Actual != nil || ev[0].Time != "2026-12-10T13:30:00Z" {
+		t.Fatalf("%+v %v", ev, err)
+	}
+	if gotQuery.Get("from") != "2026-12-04T17:00:00Z" || gotQuery.Get("countries") != "US" || gotQuery.Get("importance") != "high" {
+		t.Fatalf("query %v", gotQuery)
+	}
+	down, n.at = true, time.Time{} // expire the cache, upstream fails: same window serves the cache
+	if ev, err := n.window(context.Background(), from, to); err != nil || len(ev) != 1 {
+		t.Fatalf("stale: %v %v", ev, err)
+	}
+	if _, err := n.window(context.Background(), from.AddDate(0, 0, 1), to.AddDate(0, 0, 1)); err == nil {
+		t.Fatal("new window with upstream down must error")
+	}
+}
